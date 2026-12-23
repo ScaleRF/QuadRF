@@ -21,7 +21,7 @@ gh search issues --repo ScaleRF/QuadRF "<symptom>"
 gh issue list --repo ScaleRF/QuadRF --state all --search "<program, register, or frequency>"
 ```
 
-Search on the failing program, register, frequency, or error text: `quadrf-wifi`, PhaseGaze, `0x6A`, `5500`.
+Search on the failing program, register, frequency, or error text: `quadrf-wifi`, RF Vision, `0x6A`, `5500`.
 
 `gh search issues` accepts only `open` or `closed` for `--state`. Leave `--state` off so the search covers both. `gh issue list --state all` already does.
 
@@ -71,7 +71,7 @@ Apply one component label and one type label (`bug` or `feature`).
 | `driver` | CSI/DSI kernel driver, `/dev/csi_stream0`, `/dev/dsi_stream0` |
 | `fpga` | ECP5 bitstream and FPGA logic |
 | `soapy` | SoapySDR `driver=mipi` |
-| `demo` | PhaseGaze, data link, NTSC, nearfield, GNU Radio apps |
+| `demo` | RF Vision, data link, NTSC, nearfield, GNU Radio apps |
 | `gui` | Web control panel |
 | `network` | Hostname, mDNS, nginx, tunnels |
 | `pkg` | Debian packages, CMake, systemd |

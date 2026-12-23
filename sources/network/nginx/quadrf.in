@@ -7,7 +7,7 @@
 #   :6080                     same desktop, for IP access and as a fallback
 #   /AR/                      browser AR overlay, static
 #   /ws                       WebSocket from Spatial RF Vision on 8000
-#   /phasegaze/               PhaseGaze hemisphere (static UI; WS on 8001)
+#   /rf-vision/               RF Vision hemisphere (static UI; WS on 8001; /phasegaze/ redirects here)
 #   /mimo/                    MIMO Link (static UI; WS on 8091)
 #
 # KasmVNC's client assumes it is at the root of a host. Do not put it under

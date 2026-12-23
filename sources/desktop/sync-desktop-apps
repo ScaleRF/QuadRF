@@ -58,8 +58,8 @@ sync_desktop_entry() {
         return 0
     fi
     if [ "$(basename "${entry}")" = "com.scalerf.QuadRF.PhaseGaze.desktop" ] &&
-       grep -q '^Name=PhaseGaze$' "${entry}" 2>/dev/null; then
-        sed -i 's/^Name=PhaseGaze$/Name=RF Vision (Advanced)/' "${entry}" 2>/dev/null || true
+       grep -qE '^Name=(PhaseGaze|RF Vision \(Advanced\))$' "${entry}" 2>/dev/null; then
+        sed -i -E 's/^Name=(PhaseGaze|RF Vision \(Advanced\))$/Name=RF Vision/' "${entry}" 2>/dev/null || true
     fi
     install -o "${QUADRF_USER}" -g "${GROUP}" -m 755 "${entry}" "${dest}"
     if command -v gio >/dev/null 2>&1; then

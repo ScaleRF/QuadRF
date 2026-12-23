@@ -141,11 +141,11 @@ Install the `quadrf` or `quadrf-headless` metapackage, or select individual comp
 | `quadrf-gui` | Flask control panel on port 8080 |
 | `quadrf-network` | nginx, dnsmasq, mDNS, access point support, and OpenSSH/SFTP |
 | `quadrf-dev` | C++ headers and `find_package(QuadRF)` support for building against the installed SoapySDR modules |
-| `quadrf-demos` | RF Vision (Basic), PSD plot, NTSC decoder (`mpv`), near-field phasors, 802.11 OFDM Link, RF Vision (Advanced), AR, and example sources under `/usr/share/quadrf/examples` |
+| `quadrf-demos` | RF Vision (Basic), PSD plot, NTSC decoder (`mpv`), near-field phasors, 802.11 OFDM Link, AR, and example sources under `/usr/share/quadrf/examples` |
 | `quadrf-desktop` | KasmVNC session with QuadRF launchers |
 | `quadrf-gnuradio` | Example GNU Radio flowgraphs |
 | `quadrf-mesh` | QuadRF Mesh desktop launcher, control-panel app, and Meshtastic services |
-| `quadrf-phasegaze` | RF Vision (Advanced) spherical phase visualization |
+| `quadrf-phasegaze` | RF Vision spherical phase visualization |
 | `quadrf-mimo` | Phase-coded 4x4 MIMO transceiver and web HUD |
 | `quadrf-ups` | UPS HAT battery monitor |
 
@@ -156,9 +156,9 @@ SoapySDR, GNU Radio, gr-osmosdr, nginx, dnsmasq, hostapd, mpv, and other depende
 - `quadrf-openocd`: the Raspberry Pi OpenOCD fork with RP1 GPIO support
 - `kasmvncserver`: the upstream KasmVNC release
 - `qradiolink`: the SDR transceiver used by the KasmVNC desktop launcher
-- `quadrf-mesh`: QuadRF Mesh (`quadrf-lora-phy`, `quadrf-meshtasticd`) from the [quadrf-mesh](https://github.com/radioroy/quadrf-mesh) release
-- `quadrf-phasegaze`: Phase visualizer from the [phasegaze](https://github.com/radioroy/phasegaze) release
-- `quadrf-mimo`: 4x4 MIMO transceiver from the [quadrf-mimo](https://github.com/radioroy/quadrf-mimo) release
+- `quadrf-mesh`: QuadRF Mesh (`quadrf-lora-phy`, `quadrf-meshtasticd`) from the [quadrf-mesh](https://github.com/ScaleRF/quadrf-mesh) release
+- `quadrf-phasegaze`: RF Vision from the [quadrf-rf-vision](https://github.com/ScaleRF/quadrf-rf-vision) release
+- `quadrf-mimo`: 4x4 MIMO transceiver from the [quadrf-mimo](https://github.com/ScaleRF/quadrf-mimo) release
 
 ## Additional setup documentation
 

@@ -55,7 +55,7 @@ Artefacts land in `packaging/out/`. The builder image is tagged
 Override the image name with `QUADRF_BUILD_IMAGE`, or set `DEB_BUILD_OPTIONS`
 (default `parallel=$(nproc)`).
 
-## QuadRF Mesh, PhaseGaze, and MIMO
+## QuadRF Mesh, RF Vision, and MIMO
 
 `packaging/pins.env` pins the third-party releases copied into the apt repo.
 The `quadrf` metapackage Depends on those same versions, so `apt upgrade quadrf`

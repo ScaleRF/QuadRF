@@ -9,7 +9,7 @@
 | `soapy/` | SoapySDR MIPI module |
 | `flask/` | Web control panel |
 | `network/` | nginx, dnsmasq, hostapd, DHCP, interface drop-ins, hotspot and Wi-Fi scripts |
-| `demos/` | RF Vision (Basic), PSD plot, NTSC decoder, near-field phasors, 802.11 OFDM Link, RF Vision (Advanced) and the AR page |
+| `demos/` | RF Vision (Basic), PSD plot, NTSC decoder, near-field phasors, 802.11 OFDM Link, and the AR page |
 | `demos/apps/` | Control-page runtime descriptors owned by the demo package |
 | `desktop/` | KasmVNC session, openbox and tint2 configuration, launchers |
 | `icons/` | Icons for the launchers |
@@ -25,4 +25,4 @@ are installed into `/usr/lib/quadrf/apply.d/` and run in order by
 `quadrf apply`, so each package configures itself and nothing else.
 
 Upstream: SoapySDR, GNU Radio and the rest come
-from Debian; OpenOCD, KasmVNC, QuadRF Mesh, PhaseGaze, and MIMO are handled in `packaging/thirdparty/`.
+from Debian; OpenOCD, KasmVNC, QuadRF Mesh, RF Vision, and MIMO are handled in `packaging/thirdparty/`.

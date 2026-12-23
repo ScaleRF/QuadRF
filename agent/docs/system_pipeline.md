@@ -69,7 +69,7 @@ The host controls MAX2850/MAX2851 transceiver registers and FPGA phase/filter se
 | `quadrf-journal.service` | Bind-mounts `/var/lib/quadrf/journal` over `/var/log/journal` so journald persists past DietPi ramlog. |
 | `quadrf-reboot-clear.service` | Removes `/var/lib/quadrf/reboot-required` on a clean boot. |
 | `quadrf-rf-vision.service` | In-tree spatial RF camera; nginx serves it at `/ws`. |
-| `quadrf-phasegaze.service` | Separately packaged PhaseGaze hemisphere view at `/phasegaze` (not built from this repo). |
+| `quadrf-phasegaze.service` | Separately packaged RF Vision hemisphere view at `/rf-vision/` (not built from this repo). |
 | `quadrf-data.service` | IEEE 802.11 OFDM TUN IP data link (`quadrf-data --gui`, `tun0`). |
 | `quadrf-app` | CLI, not a systemd unit. Starts/stops catalog apps (`quadrf-app status`). Enforces single-client mutual exclusion on the RF frontend. |
 

@@ -1,3 +1,11 @@
+quadrf (1.0.51) trixie; urgency=medium
+
+  * pkg, docs: Migrate third-party repository pins to ScaleRF organization
+  * debian: Pin quadrf-phasegaze 0.1.9 (RF Vision label and /rf-vision/ URL)
+  * network, gui, desktop: Serve RF Vision at /rf-vision/ with /phasegaze/ redirect and update display labels
+
+ -- QuadRF Engineering <contact@ScaleRF.com>  Wed, 23 Dec 2026 00:44:00 -0800
+
 quadrf (1.0.50) trixie; urgency=medium
 
   * fpga, debian: Package quadrf-25.svf and quadrf-45.svf
