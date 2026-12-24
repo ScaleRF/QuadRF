@@ -99,6 +99,8 @@ static void usage() {
         << "  --no_deemph              Disable CCIR-405 de-emphasis\n"
         << "  --no_dpll                Disable line DPLL (assume exact line timing)\n"
         << "  --no_color               Force grayscale\n"
+        << "  --white <IRE>            White level, fixed (100 is the standard's; lower is brighter).\n"
+        << "                           Default: measured from each field's highlights, 100 at least\n"
         << "  --stdout                 Force writing raw YUV to stdout (auto-disabled if stdout is a TTY)\n"
         << "  --no_stdout              Disable writing raw YUV to stdout\n"
         << "  --dump_ppm <dir>         Write decoded frames as PPM stills\n"
@@ -1325,6 +1327,12 @@ struct NtscDecoder {
 
     float blank_level = 0.0f, sync_level = -0.5f;
     float white_level = 0.7f, hue_rad = 0.0f, saturation = 1.0f;
+    static constexpr int WHITE_BINS = 64;            // 4 IRE each, 0 to 256 IRE
+    static constexpr float WHITE_BIN_IRE = 4.0f;
+    static constexpr int WHITE_LINES = 8;            // lines of a field that must reach a level for it to count
+    int white_hist[WHITE_BINS] = {};                 // the lines of this field, by their brightest 2.2 us
+    float white_held_ire = 0.0f;                     // the white level the last fields asked for, IRE
+    float white_fixed_ire = 0.0f;                    // --white: a fixed white level, IRE (0: measured)
     float hue_deg = 0.0f;
     int ctrl_check_countdown = 0;
     std::atomic<int>* tune_request_mhz = nullptr;
@@ -1455,6 +1463,8 @@ struct NtscDecoder {
         blank_level = 0.0f;
         sync_level = -0.5f;
         white_level = 0.7f;
+        white_held_ire = 0.0f;
+        std::fill(white_hist, white_hist + WHITE_BINS, 0);
         fsc_phase = 0.0f;
         fsc_dp = 0.0f;
         last_phase_err = 0.0f;
@@ -1607,6 +1617,18 @@ struct NtscDecoder {
             } else if (out_line > 0 && diag) {
                 diag->short_fields++;
             }
+            // White level for the next field: up by half the difference, down slowly.
+            {
+                int seen = 0, bin = WHITE_BINS - 1, total = 0;
+                for (int k = 0; k < WHITE_BINS; k++) total += white_hist[k];
+                if (total >= 100) {
+                    for (; bin > 0; bin--) { seen += white_hist[bin]; if (seen >= WHITE_LINES) break; }
+                    const float ire = ((float)bin + 0.5f) * WHITE_BIN_IRE;
+                    white_held_ire = (ire > white_held_ire) ? 0.5f * (white_held_ire + ire)
+                                                            : 0.965f * white_held_ire + 0.035f * ire;
+                }
+                std::fill(white_hist, white_hist + WHITE_BINS, 0);
+            }
             out_line = 0;
             lines_since_v = 0;
             if (best_effort_boundary && !sync_timeout) {
@@ -1706,24 +1728,30 @@ struct NtscDecoder {
         float sync_amp = std::clamp(current_blank - sync_level, 0.10f, 0.60f);
         float target_white = current_blank + sync_amp * 2.5f;
 
-        // Peak white tracking across active video line (protects camera highlights from blowout)
-        float line_peak = current_blank;
+        // White level: 100 IRE by the sync pulse at least, more when the
+        // highlights go above that. A line counts by its brightest 2.2 us,
+        // which on-screen lettering and noise spikes do not fill; the level
+        // that WHITE_LINES lines of a field reach sets the white of the next
+        // field, so one level holds from the top of a picture to its bottom.
+        // --white <IRE> fixes it instead.
         int p0 = std::clamp(t.active_start, 0, lineN);
         int p1 = std::clamp(p0 + t.active_samp, 0, lineN);
-        if (timing_stable) {
-            for (int i = p0; i < p1; i += 4) {
-                if (ln[i] > line_peak) line_peak = ln[i];
+        if (timing_stable && white_fixed_ire <= 0.0f) {
+            const int W = std::max(8, 4 * (int)std::lround(fs_vid_rate * 2.2e-6 / 4.0));
+            const float per = 4.0f / (float)W;
+            float line_peak = -1.0e9f;
+            for (int a = p0; a + W <= p1; a += W / 2) {
+                float sum = 0.0f;
+                for (int i = a; i < a + W; i += 4) sum += ln[i];
+                if (sum > line_peak) line_peak = sum;
+            }
+            if (line_peak > -1.0e8f) {
+                const float ire = 40.0f * (line_peak * per - current_blank) / sync_amp;
+                white_hist[std::clamp((int)(ire * (1.0f / WHITE_BIN_IRE)), 0, WHITE_BINS - 1)]++;
             }
         }
-        float peak_white_cand = std::max(target_white, line_peak);
-        if (peak_white_cand > white_level) {
-            white_level = 0.95f * white_level + 0.05f * peak_white_cand;
-        } else {
-            // Faster white_level decay (0.98 vs 0.995) so brightness tracks properly
-            // when FM deviation changes due to thermal drift
-            white_level = 0.98f * white_level + 0.02f * target_white;
-        }
-        white_level = std::max(white_level, target_white);
+        const float white_ire = (white_fixed_ire > 0.0f) ? white_fixed_ire : std::max(100.0f, white_held_ire);
+        white_level = current_blank + sync_amp * white_ire * (1.0f / 40.0f);
 
         // Excursion is (white - blank), with floor based on measured sync amplitude
         // The sync_amp-based floor prevents Y-scale blowup when levels drift
@@ -2198,6 +2226,7 @@ int main(int argc, char** argv) {
         std::atomic<uint64_t> signal_generation{0};
         NtscDecoder ntsc(no_color, &diag, flush_frames, hue_deg, saturation, fs_vid);
         ntsc.tune_request_mhz = &tune_request_mhz;
+        ntsc.white_fixed_ire = (float)std::clamp(get_dbl(argc, argv, "--white", 0.0), 0.0, 250.0);
         bool write_stdout = has_arg(argc, argv, "--stdout") || 
             (!has_arg(argc, argv, "--no_stdout") && dump_ppm_dir.empty() && !isatty(fileno(stdout)));
         ntsc.write_stdout = write_stdout;
