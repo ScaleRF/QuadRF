@@ -14,7 +14,7 @@ The standard `quadrf` install provides the build toolchain and header files:
 If you are compiling additional demos or rebuilding Soapy drivers, install the required development libraries:
 
 ```bash
-sudo apt install -y libfftw3-dev libsdl2-dev libzmq3-dev device-tree-compiler
+sudo apt update && sudo apt install -y libfftw3-dev libsdl2-dev libzmq3-dev device-tree-compiler
 ```
 
 ---
