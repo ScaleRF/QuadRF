@@ -5,6 +5,15 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      channel:
+        description: 'Target APT channel (stable or beta)'
+        required: false
+        default: 'stable'
+        type: choice
+        options:
+          - stable
+          - beta
 
 permissions:
   contents: write
@@ -24,6 +33,57 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Resolve release channel and verify version
+        id: meta
+        run: |
+          deb_ver=$(awk 'NR==1 { gsub(/[()]/, "", $2); print $2 }' debian/changelog)
+          if [ -z "${deb_ver}" ]; then
+            echo "Could not read version from debian/changelog"
+            exit 1
+          fi
+
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            tag="${GITHUB_REF_NAME}"
+            tag_ver="${tag#v}"
+            if [[ "${tag_ver}" == *-* ]]; then
+              channel="beta"
+              prerelease="true"
+              expected_deb="${tag_ver/-/\~}"
+              if [[ "${deb_ver}" != *"~"* ]]; then
+                echo "Beta tag '${tag}' requires a tilde (~) in debian/changelog (expected '${expected_deb}', got '${deb_ver}')."
+                echo "In Debian versioning, 1.1.0-beta.1 sorts HIGHER than 1.1.0; use 1.1.0~beta.1 so beta users upgrade cleanly to stable."
+                exit 1
+              fi
+              if [ "${deb_ver}" != "${expected_deb}" ]; then
+                echo "Tag '${tag}' expects debian/changelog version '${expected_deb}', got '${deb_ver}'."
+                exit 1
+              fi
+            else
+              channel="stable"
+              prerelease="false"
+              if [[ "${deb_ver}" == *"~"* ]]; then
+                echo "Stable tag '${tag}' cannot have a tilde (~) in debian/changelog ('${deb_ver}')."
+                exit 1
+              fi
+              if [ "${deb_ver}" != "${tag_ver}" ]; then
+                echo "Tag '${tag}' expects debian/changelog version '${tag_ver}', got '${deb_ver}'."
+                exit 1
+              fi
+            fi
+          else
+            channel="${{ inputs.channel || 'stable' }}"
+            if [ "${channel}" = "beta" ]; then
+              prerelease="true"
+            else
+              prerelease="false"
+            fi
+          fi
+
+          echo "channel=${channel}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${prerelease}" >> "$GITHUB_OUTPUT"
+          echo "deb_ver=${deb_ver}" >> "$GITHUB_OUTPUT"
+          echo "Resolved channel=${channel}, prerelease=${prerelease}, version=${deb_ver}"
 
       - name: Require packaging key
         env:
@@ -52,27 +112,81 @@ jobs:
       - name: Pull cached builder
         run: docker pull "${{ steps.image.outputs.name }}" || true
 
-      - name: Build packages and apt repository
+      - name: Build active channel packages
         env:
           QUADRF_BUILD_IMAGE: ${{ steps.image.outputs.name }}
-          QUADRF_GPG_PRIVATE_KEY: ${{ secrets.QUADRF_GPG_PRIVATE_KEY }}
-          QUADRF_GPG_PASSPHRASE: ${{ secrets.QUADRF_GPG_PASSPHRASE }}
-        run: ./packaging/build-in-container.sh quadrf thirdparty repo
+        run: ./packaging/build-in-container.sh quadrf thirdparty
 
       - name: Push builder image
         run: docker push "${{ steps.image.outputs.name }}" || true
 
+      - name: Fetch untouched channel packages from GitHub Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTIVE_CHANNEL: ${{ steps.meta.outputs.channel }}
+          ACTIVE_VER: ${{ steps.meta.outputs.deb_ver }}
+        run: |
+          rm -rf packaging/out-stable packaging/out-beta
+          mkdir -p packaging/out-stable packaging/out-beta
+
+          if [ "${ACTIVE_CHANNEL}" = "stable" ]; then
+            cp -a packaging/out/*.deb packaging/out-stable/
+            beta_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              --jq '[.[] | select(.draft == false and .prerelease == true)][0].tag_name // ""')
+            if [ -n "${beta_tag}" ]; then
+              beta_ver="${beta_tag#v}"
+              beta_deb="${beta_ver/-/\~}"
+              if dpkg --compare-versions "${beta_deb}" gt "${ACTIVE_VER}"; then
+                echo "Preserving newer beta release ${beta_tag} (${beta_deb} > ${ACTIVE_VER})"
+                gh release download "${beta_tag}" --repo "${GITHUB_REPOSITORY}" \
+                  --pattern '*.deb' --dir packaging/out-beta
+              else
+                echo "Latest beta ${beta_tag} (${beta_deb}) is superseded by stable ${ACTIVE_VER}; exporting empty beta channel"
+              fi
+            else
+              echo "No beta pre-release published yet; exporting empty signed beta channel"
+            fi
+          else
+            cp -a packaging/out/*.deb packaging/out-beta/
+            stable_tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=30" \
+              --jq '[.[] | select(.draft == false and .prerelease == false)][0].tag_name // ""')
+            if [ -z "${stable_tag}" ]; then
+              echo "No existing stable GitHub Release found to preserve alongside beta."
+              exit 1
+            fi
+            echo "Preserving stable release ${stable_tag}"
+            gh release download "${stable_tag}" --repo "${GITHUB_REPOSITORY}" \
+              --pattern '*.deb' --dir packaging/out-stable
+          fi
+
+      - name: Build signed stable and beta apt repositories
+        env:
+          QUADRF_BUILD_IMAGE: ${{ steps.image.outputs.name }}
+          QUADRF_GPG_PRIVATE_KEY: ${{ secrets.QUADRF_GPG_PRIVATE_KEY }}
+          QUADRF_GPG_PASSPHRASE: ${{ secrets.QUADRF_GPG_PASSPHRASE }}
+        run: |
+          rm -rf packaging/repo-stable packaging/repo-beta
+          CHANNEL=stable OUT=/src/packaging/out-stable REPO_DIR=/src/packaging/repo-stable CHECK_CHANGELOG=0 \
+            ./packaging/build-in-container.sh repo
+          CHANNEL=beta OUT=/src/packaging/out-beta REPO_DIR=/src/packaging/repo-beta ALLOW_EMPTY=1 CHECK_CHANGELOG=0 \
+            ./packaging/build-in-container.sh repo
+
       - name: Upload .deb artefacts
         uses: actions/upload-artifact@v4
         with:
-          name: quadrf-debs
+          name: quadrf-debs-${{ steps.meta.outputs.channel }}
           path: packaging/out/*.deb
           if-no-files-found: error
 
       - name: Stage GitHub Pages apt tree
         run: |
-          mkdir pages
-          cp -a packaging/repo/dists packaging/repo/pool packaging/repo/quadrf.gpg pages/
+          rm -rf pages
+          mkdir -p pages/beta
+          cp -a packaging/repo-stable/dists packaging/repo-stable/pool packaging/repo-stable/quadrf.gpg pages/
+          cp -a packaging/repo-beta/dists pages/beta/
+          if [ -d packaging/repo-beta/pool ]; then
+            cp -a packaging/repo-beta/pool pages/beta/
+          fi
           touch pages/.nojekyll
           cat > pages/index.html <<'EOF'
           <!DOCTYPE html>
@@ -84,6 +198,10 @@ jobs:
           <body>
             <h1>QuadRF apt repository</h1>
             <p>Debian trixie / arm64 packages for the Raspberry Pi 5.</p>
+            <ul>
+              <li><strong>Stable:</strong> <code>deb [signed-by=/etc/apt/keyrings/quadrf.gpg] https://scalerf.github.io/QuadRF trixie main</code></li>
+              <li><strong>Beta (opt-in):</strong> <code>deb [signed-by=/etc/apt/keyrings/quadrf.gpg] https://scalerf.github.io/QuadRF/beta trixie main</code></li>
+            </ul>
             <p>Install instructions:
               <a href="https://github.com/ScaleRF/QuadRF/blob/main/install/README.md">install/README.md</a>
             </p>
@@ -101,6 +219,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: packaging/out/*.deb
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
 
   deploy:

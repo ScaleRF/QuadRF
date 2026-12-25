@@ -2,21 +2,30 @@
 """Scoped QuadRF software updater.
 
 Synchronizes the system clock (via systemd-timesyncd with plain-HTTP Date
-header fallback for RTC-less Raspberry Pi 5 boards), refreshes the QuadRF
-APT repository list, and checks or upgrades only QuadRF-managed packages so
-unrelated Debian/Raspberry Pi kernel packages are not touched.
+header fallback for RTC-less Raspberry Pi 5 boards), manages the QuadRF APT
+release channel (stable or beta), refreshes the QuadRF APT repository list,
+and checks, upgrades, or rolls back only QuadRF-managed packages so unrelated
+Debian/Raspberry Pi kernel packages are not touched.
 """
 
 import argparse
 import email.utils
 import json
 import os
+import re
 import subprocess
 import sys
 import time
 import urllib.request
 
 QUADRF_LIST = "/etc/apt/sources.list.d/quadrf.list"
+APT_LISTS_DIR = "/var/lib/apt/lists"
+DEFAULT_KEYRING = "/etc/apt/keyrings/quadrf.gpg"
+DEFAULT_REPO_URL = "https://scalerf.github.io/QuadRF"
+DEFAULT_SUITE = "trixie"
+DEFAULT_COMPONENTS = "main"
+VALID_CHANNELS = ("stable", "beta")
+
 STATE_FILE = "/run/quadrf-update.json"
 LOG_FILE = "/run/quadrf-update.log"
 UNIT_NAME = "quadrf-updater.service"
@@ -26,12 +35,147 @@ HTTP_DATE_URLS = [
     "http://scalerf.github.io/",
 ]
 
+_DEB_LINE_RE = re.compile(r"^deb\s+(?:\[([^\]]+)\]\s+)?(\S+)\s+(\S+)\s+(.+)$")
+_POLICY_VER_RE = re.compile(r"^\s*(?:\*\*\*\s+)?(\S+)\s+\d+\s*$")
+_POLICY_SRC_RE = re.compile(r"^\s{8,}\d+\s+(\S+)")
+
 
 def is_reboot_required():
     try:
         return os.path.getsize("/var/lib/quadrf/reboot-required") > 0
     except OSError:
         return False
+
+
+def _parse_deb_line(line):
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    m = _DEB_LINE_RE.match(stripped)
+    if not m:
+        return None
+    opts, url, suite, components = m.groups()
+    return opts, url, suite, components.strip()
+
+
+def _is_beta_url(url):
+    return url.rstrip("/").endswith("/beta")
+
+
+def _beta_url_for(url):
+    base = url.rstrip("/")
+    if base.endswith("/beta"):
+        return base
+    return f"{base}/beta"
+
+
+def _format_deb_line(opts, url, suite, components):
+    if opts:
+        return f"deb [{opts}] {url} {suite} {components}"
+    return f"deb {url} {suite} {components}"
+
+
+def _apt_list_prefix(url):
+    cleaned = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", url).rstrip("/")
+    return cleaned.replace("/", "_") + "_"
+
+
+def _purge_apt_lists_for_urls(urls, lists_dir=None):
+    target_dir = lists_dir or APT_LISTS_DIR
+    if not urls or not os.path.isdir(target_dir):
+        return
+    prefixes = tuple({_apt_list_prefix(u) for u in urls if u})
+    if not prefixes:
+        return
+    try:
+        entries = os.listdir(target_dir)
+    except OSError:
+        return
+    for name in entries:
+        if name.startswith(prefixes):
+            try:
+                os.unlink(os.path.join(target_dir, name))
+            except OSError:
+                pass
+
+
+def get_channel(list_path=None):
+    path = list_path or QUADRF_LIST
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for line in f:
+                parsed = _parse_deb_line(line)
+                if parsed and _is_beta_url(parsed[1]):
+                    return "beta"
+    except OSError:
+        pass
+    return "stable"
+
+
+def set_channel(channel, list_path=None, lists_dir=None):
+    if channel not in VALID_CHANNELS:
+        raise ValueError(f"invalid channel '{channel}' (expected stable or beta)")
+
+    path = list_path or QUADRF_LIST
+    old_channel = get_channel(path)
+    old_content = None
+    existing_lines = []
+    if os.path.isfile(path):
+        with open(path, "r", encoding="utf-8") as f:
+            old_content = f.read()
+        existing_lines = old_content.splitlines()
+
+    kept_lines = []
+    base_entry = None
+    removed_beta_urls = []
+    for raw in existing_lines:
+        parsed = _parse_deb_line(raw)
+        if parsed:
+            opts, url, suite, components = parsed
+            if _is_beta_url(url):
+                removed_beta_urls.append(url)
+                continue
+            if base_entry is None:
+                base_entry = (opts, url, suite, components)
+        kept_lines.append(raw)
+
+    if base_entry is None:
+        base_entry = (
+            f"signed-by={DEFAULT_KEYRING}",
+            DEFAULT_REPO_URL,
+            DEFAULT_SUITE,
+            DEFAULT_COMPONENTS,
+        )
+        kept_lines.append(_format_deb_line(*base_entry))
+
+    if channel == "beta":
+        opts, url, suite, components = base_entry
+        kept_lines.append(_format_deb_line(opts, _beta_url_for(url), suite, components))
+
+    new_content = "\n".join(kept_lines).rstrip("\n") + "\n"
+    parent = os.path.dirname(path) or "."
+    os.makedirs(parent, exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(new_content)
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+    if channel == "stable":
+        # Because refresh_apt uses List-Cleanup=0 to preserve Debian's lists,
+        # remove cached beta APT index files explicitly when leaving beta.
+        purge_urls = set(removed_beta_urls)
+        purge_urls.add(_beta_url_for(base_entry[1]))
+        _purge_apt_lists_for_urls(purge_urls, lists_dir=lists_dir)
+
+    return old_channel != channel or old_content != new_content
 
 
 def write_state(data):
@@ -168,47 +312,109 @@ def current_quadrf_version(pkgs=None):
     return pkgs.get("quadrf") or pkgs.get("quadrf-common") or "unknown"
 
 
+def dpkg_compare_versions(ver_a, op, ver_b):
+    res = subprocess.run(["dpkg", "--compare-versions", ver_a, op, ver_b])
+    return res.returncode == 0
+
+
+def parse_apt_policy(stdout):
+    """Parse `apt-cache policy` output into candidates and repository versions."""
+    candidates = {}
+    repo_versions = {}
+    cur_pkg = None
+    in_table = False
+    cur_ver = None
+
+    for line in stdout.splitlines():
+        if not line.startswith(" ") and line.endswith(":"):
+            cur_pkg = line[:-1].strip()
+            in_table = False
+            cur_ver = None
+            repo_versions.setdefault(cur_pkg, [])
+            continue
+        if not cur_pkg:
+            continue
+        stripped = line.strip()
+        if stripped.startswith("Candidate:"):
+            candidates[cur_pkg] = stripped.split(":", 1)[1].strip()
+            continue
+        if stripped == "Version table:":
+            in_table = True
+            cur_ver = None
+            continue
+        if not in_table:
+            continue
+
+        src_match = _POLICY_SRC_RE.match(line)
+        if src_match:
+            origin = src_match.group(1)
+            if cur_ver and origin != "/var/lib/dpkg/status":
+                if cur_ver not in repo_versions[cur_pkg]:
+                    repo_versions[cur_pkg].append(cur_ver)
+            continue
+
+        ver_match = _POLICY_VER_RE.match(line)
+        if ver_match:
+            cur_ver = ver_match.group(1)
+
+    return candidates, repo_versions
+
+
+def _highest_version(versions):
+    best = None
+    for ver in versions:
+        if best is None or dpkg_compare_versions(ver, "gt", best):
+            best = ver
+    return best
+
+
 def find_updates():
     pkgs = installed_managed_packages()
     cur_ver = current_quadrf_version(pkgs)
+    channel = get_channel()
     if not pkgs:
-        return cur_ver, []
+        return cur_ver, [], []
 
     res = subprocess.run(
         ["apt-cache", "policy"] + sorted(pkgs.keys()),
         capture_output=True,
         text=True,
     )
-    candidates = {}
-    cur_pkg = None
-    for line in res.stdout.splitlines():
-        if not line.startswith(" ") and line.endswith(":"):
-            cur_pkg = line[:-1].strip()
-        elif cur_pkg and line.strip().startswith("Candidate:"):
-            candidates[cur_pkg] = line.split(":", 1)[1].strip()
+    candidates, repo_versions = parse_apt_policy(res.stdout)
 
     updates = []
+    downgrades = []
     for pkg, inst_ver in sorted(pkgs.items()):
         cand_ver = candidates.get(pkg)
-        if not cand_ver or cand_ver == "(none)" or cand_ver == inst_ver:
-            continue
-        cmp_res = subprocess.run(
-            ["dpkg", "--compare-versions", cand_ver, "gt", inst_ver]
-        )
-        if cmp_res.returncode == 0:
-            updates.append({
-                "package": pkg,
-                "installed": inst_ver,
-                "candidate": cand_ver,
-            })
-    return cur_ver, updates
+        if cand_ver and cand_ver != "(none)" and cand_ver != inst_ver:
+            if dpkg_compare_versions(cand_ver, "gt", inst_ver):
+                updates.append({
+                    "package": pkg,
+                    "installed": inst_ver,
+                    "candidate": cand_ver,
+                })
+                continue
+
+        if channel == "stable":
+            best_repo = _highest_version(repo_versions.get(pkg, []))
+            if best_repo and best_repo != inst_ver and dpkg_compare_versions(best_repo, "lt", inst_ver):
+                downgrades.append({
+                    "package": pkg,
+                    "installed": inst_ver,
+                    "candidate": best_repo,
+                })
+
+    return cur_ver, updates, downgrades
 
 
-def do_check(as_json=False):
+def _target_quadrf_version(items):
+    by_pkg = {item["package"]: item["candidate"] for item in items}
+    return by_pkg.get("quadrf") or by_pkg.get("quadrf-common")
+
+
+def do_set_channel(channel, as_json=False):
     try:
-        sync_clock(quiet=as_json)
-        refresh_apt(quiet=as_json)
-        cur_ver, updates = find_updates()
+        changed = set_channel(channel)
     except Exception as exc:
         if as_json:
             print(json.dumps({"status": "error", "message": str(exc)}))
@@ -218,18 +424,54 @@ def do_check(as_json=False):
 
     payload = {
         "status": "ok",
+        "channel": get_channel(),
+        "changed": changed,
+        "current_version": current_quadrf_version(),
+        "reboot_required": is_reboot_required(),
+    }
+    if as_json:
+        print(json.dumps(payload))
+    else:
+        print(f"QuadRF update channel set to {payload['channel']}.")
+    return 0
+
+
+def do_check(as_json=False):
+    channel = get_channel()
+    try:
+        sync_clock(quiet=as_json)
+        refresh_apt(quiet=as_json)
+        cur_ver, updates, downgrades = find_updates()
+    except Exception as exc:
+        if as_json:
+            print(json.dumps({"status": "error", "channel": channel, "message": str(exc)}))
+        else:
+            print(f"quadrf-update: {exc}", file=sys.stderr)
+        return 1
+
+    payload = {
+        "status": "ok",
+        "channel": channel,
         "current_version": cur_ver,
         "up_to_date": len(updates) == 0,
         "updates": updates,
+        "downgrades": downgrades,
+        "stable_version": _target_quadrf_version(downgrades) if downgrades else None,
         "reboot_required": is_reboot_required(),
     }
     if as_json:
         print(json.dumps(payload))
     else:
         if not updates:
-            print(f"All QuadRF packages are up to date ({cur_ver}).")
+            print(f"All QuadRF packages are up to date ({cur_ver}, {channel} channel).")
+            if downgrades:
+                target_ver = payload["stable_version"] or downgrades[0]["candidate"]
+                print(
+                    f"Installed version ({cur_ver}) is newer than Stable ({target_ver}). "
+                    "Run 'quadrf update --downgrade' to roll back, or wait for the next Stable release."
+                )
         else:
-            print(f"{len(updates)} update(s) available:")
+            print(f"{len(updates)} update(s) available ({channel} channel):")
             for u in updates:
                 print(f"  {u['package']:<22} {u['installed']} -> {u['candidate']}")
         if payload["reboot_required"]:
@@ -237,37 +479,134 @@ def do_check(as_json=False):
     return 0
 
 
-def do_apply(as_json=False):
+def do_apply(as_json=False, downgrade=False):
     started = int(time.time())
+    channel = get_channel()
     write_state({
         "status": "ok",
         "state": "running",
+        "channel": channel,
         "started_at": started,
         "message": "Synchronizing system clock...",
         "current_version": current_quadrf_version(),
         "reboot_required": is_reboot_required(),
     })
     try:
+        if downgrade and channel != "stable":
+            raise RuntimeError(
+                "Switch to the stable channel before downgrading "
+                "(quadrf update --channel stable --downgrade)."
+            )
+
         sync_clock(quiet=as_json)
         write_state({
             "status": "ok",
             "state": "running",
+            "channel": channel,
             "started_at": started,
-            "message": "Checking QuadRF package repository...",
+            "message": f"Checking QuadRF {channel} package repository...",
             "current_version": current_quadrf_version(),
             "reboot_required": is_reboot_required(),
         })
         refresh_apt(quiet=as_json)
-        cur_ver, updates = find_updates()
-        if not updates:
-            msg = f"All QuadRF packages are up to date ({cur_ver})."
+        cur_ver, updates, downgrades = find_updates()
+
+        if downgrade:
+            if not downgrades and not updates:
+                msg = f"All QuadRF packages already match Stable ({cur_ver})."
+                result = {
+                    "status": "ok",
+                    "state": "done",
+                    "channel": channel,
+                    "started_at": started,
+                    "finished_at": int(time.time()),
+                    "message": msg,
+                    "updated": [],
+                    "current_version": cur_ver,
+                    "reboot_required": is_reboot_required(),
+                }
+                write_state(result)
+                if as_json:
+                    print(json.dumps(result))
+                else:
+                    print(msg)
+                return 0
+
+            changes = downgrades + updates
+            pkg_specs = [f"{item['package']}={item['candidate']}" for item in changes]
+            write_state({
+                "status": "ok",
+                "state": "running",
+                "channel": channel,
+                "started_at": started,
+                "message": f"Rolling back {len(changes)} package(s) to Stable...",
+                "updates": changes,
+                "current_version": cur_ver,
+                "reboot_required": is_reboot_required(),
+            })
+            if not as_json:
+                print(f"Rolling back {len(changes)} package(s): {' '.join(pkg_specs)}", flush=True)
+
+            env = os.environ.copy()
+            env["DEBIAN_FRONTEND"] = "noninteractive"
+            env["APT_LISTCHANGES_FRONTEND"] = "none"
+            cmd = [
+                "apt-get", "install", "-y", "--allow-downgrades",
+                "-o", "Dpkg::Options::=--force-confdef",
+                "-o", "Dpkg::Options::=--force-confold",
+                "--",
+            ] + pkg_specs
+            res = subprocess.run(
+                cmd,
+                env=env,
+                stdout=subprocess.PIPE if as_json else None,
+                stderr=subprocess.STDOUT if as_json else None,
+                text=True,
+            )
+            if res.returncode != 0:
+                err = (res.stdout or "").strip() if as_json else f"apt-get install exited with {res.returncode}"
+                raise RuntimeError(err or "package rollback failed")
+
+            new_ver = current_quadrf_version()
+            msg = f"Rolled back {len(changes)} package(s) to Stable (QuadRF {new_ver})."
             result = {
                 "status": "ok",
                 "state": "done",
+                "channel": channel,
+                "started_at": started,
+                "finished_at": int(time.time()),
+                "message": msg,
+                "updated": changes,
+                "current_version": new_ver,
+                "reboot_required": is_reboot_required(),
+            }
+            write_state(result)
+            if as_json:
+                print(json.dumps(result))
+            else:
+                print(msg)
+                if result["reboot_required"]:
+                    print("Reboot required to apply boot or driver changes.")
+            return 0
+
+        if not updates:
+            if downgrades:
+                target_ver = _target_quadrf_version(downgrades) or downgrades[0]["candidate"]
+                msg = (
+                    f"QuadRF {cur_ver} is newer than Stable ({target_ver}). "
+                    "Run 'quadrf update --downgrade' to roll back, or wait for the next Stable release."
+                )
+            else:
+                msg = f"All QuadRF packages are up to date ({cur_ver}, {channel} channel)."
+            result = {
+                "status": "ok",
+                "state": "done",
+                "channel": channel,
                 "started_at": started,
                 "finished_at": int(time.time()),
                 "message": msg,
                 "updated": [],
+                "downgrades": downgrades,
                 "current_version": cur_ver,
                 "reboot_required": is_reboot_required(),
             }
@@ -282,6 +621,7 @@ def do_apply(as_json=False):
         write_state({
             "status": "ok",
             "state": "running",
+            "channel": channel,
             "started_at": started,
             "message": f"Installing {len(updates)} package update(s)...",
             "updates": updates,
@@ -312,10 +652,11 @@ def do_apply(as_json=False):
             raise RuntimeError(err or "package upgrade failed")
 
         new_ver = current_quadrf_version()
-        msg = f"Updated {len(updates)} package(s) (QuadRF {new_ver})."
+        msg = f"Updated {len(updates)} package(s) (QuadRF {new_ver}, {channel} channel)."
         result = {
             "status": "ok",
             "state": "done",
+            "channel": channel,
             "started_at": started,
             "finished_at": int(time.time()),
             "message": msg,
@@ -335,6 +676,7 @@ def do_apply(as_json=False):
         err_state = {
             "status": "error",
             "state": "error",
+            "channel": channel,
             "started_at": started,
             "finished_at": int(time.time()),
             "message": str(exc),
@@ -349,11 +691,22 @@ def do_apply(as_json=False):
         return 1
 
 
-def do_apply_bg(as_json=False):
+def do_apply_bg(as_json=False, downgrade=False):
+    channel = get_channel()
+    if downgrade and channel != "stable":
+        msg = "Switch to the stable channel before downgrading."
+        err = {"status": "error", "state": "error", "channel": channel, "message": msg}
+        if as_json:
+            print(json.dumps(err))
+        else:
+            print(f"quadrf-update: {msg}", file=sys.stderr)
+        return 1
+
     if unit_active():
         payload = {
             "status": "ok",
             "state": "running",
+            "channel": channel,
             "message": "Update is already in progress.",
         }
         if as_json:
@@ -368,11 +721,13 @@ def do_apply_bg(as_json=False):
     except OSError:
         pass
 
+    start_msg = "Starting rollback to Stable..." if downgrade else "Starting QuadRF update..."
     write_state({
         "status": "ok",
         "state": "running",
+        "channel": channel,
         "started_at": int(time.time()),
-        "message": "Starting QuadRF update...",
+        "message": start_msg,
         "current_version": current_quadrf_version(),
         "reboot_required": is_reboot_required(),
     })
@@ -385,6 +740,9 @@ def do_apply_bg(as_json=False):
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+    apply_cmd = "/usr/sbin/quadrf-update --apply"
+    if downgrade:
+        apply_cmd += " --downgrade"
     res = subprocess.run(
         [
             "systemd-run",
@@ -392,14 +750,14 @@ def do_apply_bg(as_json=False):
             "--collect",
             "/bin/sh",
             "-c",
-            f"/usr/sbin/quadrf-update --apply > {LOG_FILE} 2>&1",
+            f"{apply_cmd} > {LOG_FILE} 2>&1",
         ],
         capture_output=True,
         text=True,
     )
     if res.returncode != 0:
         msg = (res.stderr or res.stdout or "failed to start background updater").strip()
-        err = {"status": "error", "state": "error", "message": msg}
+        err = {"status": "error", "state": "error", "channel": channel, "message": msg}
         write_state(err)
         if as_json:
             print(json.dumps(err))
@@ -407,10 +765,16 @@ def do_apply_bg(as_json=False):
             print(f"quadrf-update: {msg}", file=sys.stderr)
         return 1
 
+    bg_msg = (
+        "Rolling back to Stable in background..."
+        if downgrade
+        else "Installing QuadRF update in background..."
+    )
     payload = {
         "status": "ok",
         "state": "running",
-        "message": "Installing QuadRF update in background...",
+        "channel": channel,
+        "message": bg_msg,
     }
     if as_json:
         print(json.dumps(payload))
@@ -423,11 +787,13 @@ def do_status(as_json=False):
     st = read_state()
     running = unit_active()
     cur_ver = current_quadrf_version()
+    channel = get_channel()
     if not st:
         st = {
             "status": "ok",
             "state": "running" if running else "idle",
-            "message": "Update in progress..." if running else f"QuadRF {cur_ver}",
+            "channel": channel,
+            "message": "Update in progress..." if running else f"QuadRF {cur_ver} ({channel})",
             "current_version": cur_ver,
             "reboot_required": is_reboot_required(),
         }
@@ -439,6 +805,7 @@ def do_status(as_json=False):
                 st["state"] = "error"
                 st["status"] = "error"
                 st["message"] = "Update process exited unexpectedly."
+        st["channel"] = channel
         st["current_version"] = cur_ver
         st["reboot_required"] = is_reboot_required()
 
@@ -447,6 +814,7 @@ def do_status(as_json=False):
         print(json.dumps(st))
     else:
         print(f"State:   {st.get('state')}")
+        print(f"Channel: {st.get('channel')}")
         print(f"Version: {st.get('current_version')}")
         print(f"Message: {st.get('message')}")
     return 0
@@ -463,16 +831,46 @@ def main():
     group.add_argument("--apply", action="store_true", help="Install available QuadRF updates")
     group.add_argument("--apply-bg", action="store_true", help="Install updates in a background systemd unit")
     group.add_argument("--status", action="store_true", help="Report status of current or last update")
+    group.add_argument(
+        "--set-channel",
+        choices=VALID_CHANNELS,
+        help="Switch the APT release channel (stable or beta) without installing updates",
+    )
+    parser.add_argument(
+        "--channel",
+        choices=VALID_CHANNELS,
+        help="Switch to the given release channel (stable or beta) before checking or updating",
+    )
+    parser.add_argument(
+        "--downgrade",
+        action="store_true",
+        help="Roll back installed QuadRF packages to the Stable channel versions",
+    )
     parser.add_argument("--json", action="store_true", help="Format output as JSON")
     args = parser.parse_args()
+
+    if args.set_channel:
+        return do_set_channel(args.set_channel, as_json=args.json)
+
+    if args.channel:
+        try:
+            changed = set_channel(args.channel)
+            if changed and not args.json:
+                print(f"Switched QuadRF update channel to {args.channel}.", flush=True)
+        except Exception as exc:
+            if args.json:
+                print(json.dumps({"status": "error", "message": str(exc)}))
+            else:
+                print(f"quadrf-update: {exc}", file=sys.stderr)
+            return 1
 
     if args.check:
         return do_check(as_json=args.json)
     if args.apply_bg:
-        return do_apply_bg(as_json=args.json)
+        return do_apply_bg(as_json=args.json, downgrade=args.downgrade)
     if args.status:
         return do_status(as_json=args.json)
-    return do_apply(as_json=args.json)
+    return do_apply(as_json=args.json, downgrade=args.downgrade)
 
 
 if __name__ == "__main__":

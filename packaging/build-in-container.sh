@@ -93,5 +93,11 @@ echo "building on ${platform} with ${image}: make -C packaging ${targets}"
     -e QUADRF_GPG_PASSPHRASE \
     -e QUADRF_KEY_NAME \
     -e QUADRF_KEY_EMAIL \
+    -e CHANNEL \
+    -e REPO_DIR \
+    -e OUT \
+    -e SUITE \
+    -e ALLOW_EMPTY \
+    -e CHECK_CHANGELOG \
     "${image}" \
     make -C packaging ${targets}

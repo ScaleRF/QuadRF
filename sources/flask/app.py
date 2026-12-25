@@ -646,6 +646,20 @@ def _run_update_cli(args, timeout=60, default_err="update command failed"):
     return payload or {"status": "ok"}, 200
 
 
+@app.route('/api/system/update/channel', methods=['POST'])
+def system_update_channel():
+    body = _json_body()
+    channel = (body.get("channel") or "").strip().lower()
+    if channel not in ("stable", "beta"):
+        return jsonify({"status": "error", "message": "channel must be 'stable' or 'beta'"}), 400
+    payload, code = _run_update_cli(
+        ["--set-channel", channel],
+        timeout=15,
+        default_err="failed to change update channel",
+    )
+    return jsonify(payload), code
+
+
 @app.route('/api/system/update/check', methods=['POST'])
 def system_update_check():
     payload, code = _run_update_cli(["--check"], timeout=60, default_err="failed to check for updates")
@@ -654,7 +668,11 @@ def system_update_check():
 
 @app.route('/api/system/update/apply', methods=['POST'])
 def system_update_apply():
-    payload, code = _run_update_cli(["--apply-bg"], timeout=15, default_err="failed to start update")
+    body = _json_body()
+    args = ["--apply-bg"]
+    if body.get("downgrade"):
+        args.append("--downgrade")
+    payload, code = _run_update_cli(args, timeout=15, default_err="failed to start update")
     return jsonify(payload), code
 
 

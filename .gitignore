@@ -17,12 +17,14 @@ debian/debhelper-build-stamp
 debian/quadrf/
 debian/quadrf-*/
 packaging/out/
+packaging/out-*/
 packaging/thirdparty/*/work/
 packaging/repo/db/
 packaging/repo/dists/
 packaging/repo/pool/
 packaging/repo/.gnupg/
 packaging/repo/quadrf.gpg
+packaging/repo-*/
 *.deb
 
 # Python

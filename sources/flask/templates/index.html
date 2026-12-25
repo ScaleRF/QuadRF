@@ -426,8 +426,12 @@
         .tx-gain-track { position: relative; }
         #txGainGroup.tx-full-power .tx-notice { display: none; }
 
-        #txNoticeDlg:not([open]) { display: none !important; }
-        #txNoticeDlg[open] {
+        #txNoticeDlg:not([open]),
+        #betaChannelDlg:not([open]),
+        #rollbackDlg:not([open]) { display: none !important; }
+        #txNoticeDlg[open],
+        #betaChannelDlg[open],
+        #rollbackDlg[open] {
             background: transparent;
             border: none;
             padding: 0;
@@ -437,7 +441,9 @@
             display: grid !important;
             place-items: center;
         }
-        #txNoticeDlg::backdrop { background: rgba(15, 23, 42, 0.72); }
+        #txNoticeDlg::backdrop,
+        #betaChannelDlg::backdrop,
+        #rollbackDlg::backdrop { background: rgba(15, 23, 42, 0.72); }
         #txNoticeDlg .tx-notice-card {
             background: var(--panel-bg);
             color: #f8fafc;
@@ -448,6 +454,97 @@
             overflow: auto;
             padding: 1.25rem 1.35rem;
             text-align: left;
+        }
+        .update-modal-card {
+            background: var(--panel-bg);
+            color: #f8fafc;
+            border: 1px solid rgba(245, 158, 11, 0.4);
+            border-radius: var(--border-radius);
+            width: min(29rem, calc(100vw - 2rem));
+            max-height: min(90vh, 32rem);
+            overflow: auto;
+            padding: 1.25rem 1.35rem;
+            text-align: left;
+            box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45);
+        }
+        .update-modal-card h2 {
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+            margin: 0 0 0.7rem 0;
+            font-size: 1.02rem;
+            color: #f8fafc;
+        }
+        .update-modal-badge {
+            display: inline-flex;
+            align-items: center;
+            padding: 0.1rem 0.45rem;
+            border-radius: 999px;
+            font-size: 0.65rem;
+            font-weight: 700;
+            letter-spacing: 0.06em;
+            text-transform: uppercase;
+            background: rgba(245, 158, 11, 0.2);
+            color: #fde68a;
+            border: 1px solid rgba(245, 158, 11, 0.55);
+        }
+        .update-modal-card p {
+            font-size: 0.84rem;
+            line-height: 1.48;
+            color: #cbd5e1;
+            margin: 0 0 0.65rem 0;
+        }
+        .update-modal-card code {
+            font-family: var(--font-mono);
+            font-size: 0.78rem;
+            color: #e2e8f0;
+            background: rgba(15, 23, 42, 0.7);
+            padding: 0.1rem 0.35rem;
+            border-radius: 4px;
+        }
+        .update-modal-card footer {
+            display: flex;
+            justify-content: flex-end;
+            gap: 0.5rem;
+            margin-top: 1rem;
+            background: none;
+            border: none;
+            padding: 0;
+        }
+        .update-modal-card .btn-amber {
+            padding: 0.35rem 0.9rem !important;
+            font-size: 0.78rem !important;
+            font-weight: 700 !important;
+            border-radius: 12px !important;
+            background: #f59e0b !important;
+            color: #0f172a !important;
+            border: 1px solid #f59e0b !important;
+            margin: 0 !important;
+            width: auto !important;
+            cursor: pointer;
+        }
+        .update-modal-card .btn-amber:hover { background: #fbbf24 !important; border-color: #fbbf24 !important; }
+        .panel-apps .channel-seg {
+            border-color: rgba(139, 92, 246, 0.55);
+        }
+        .panel-apps .channel-seg:has(#updateChannelBetaToggle:checked) {
+            border-color: #f59e0b;
+        }
+        .panel-apps .channel-seg .chip {
+            padding: 0.22rem 0.55rem !important;
+            color: #94a3b8 !important;
+        }
+        .panel-apps .channel-seg:not(:has(#updateChannelBetaToggle:checked)) [data-channel="stable"] {
+            color: #c4b5fd !important;
+            background: rgba(139, 92, 246, 0.2) !important;
+        }
+        .panel-apps .channel-seg:has(#updateChannelBetaToggle:checked) [data-channel="beta"] {
+            color: #fde68a !important;
+            background: rgba(245, 158, 11, 0.24) !important;
+        }
+        .panel-apps .channel-seg.disabled {
+            opacity: 0.55;
+            pointer-events: none;
         }
         #txNoticeDlg h2 { margin: 0 0 0.75rem 0; font-size: 1.05rem; }
         #txNoticeDlg p, #txNoticeDlg li {
@@ -933,6 +1030,11 @@
             <div class="header-row">
                 <h2><span class="indicator" style="background-color: #8b5cf6;"></span> Applications</h2>
                 <div class="controls-row">
+                    <div class="seg channel-seg" id="updateChannelSeg" role="group" aria-label="Software update channel" title="Software update channel (Stable or Beta)">
+                        <input type="checkbox" id="updateChannelBetaToggle" aria-label="Beta update channel">
+                        <button type="button" class="chip" data-channel="stable" id="channelStableBtn" aria-pressed="true">Stable</button>
+                        <button type="button" class="chip" data-channel="beta" id="channelBetaBtn" aria-pressed="false">Beta</button>
+                    </div>
                     <button type="button" class="outline" id="checkUpdatesBtn" title="Check for QuadRF software updates">Check for Updates</button>
                     <button type="button" class="outline" id="httpsSetupBtn">HTTPS Setup</button>
                     <button type="button" class="outline" id="openDesktopBtn">Open Desktop</button>
@@ -942,6 +1044,7 @@
                 <span id="updateBannerText"></span>
                 <div id="updateBannerActions" style="display: inline-flex; gap: 0.4rem; align-items: center;">
                     <button type="button" class="outline hidden" id="applyUpdateBtn" style="border-color: #10b981; color: #a7f3d0;">Install Update</button>
+                    <button type="button" class="outline hidden" id="rollbackUpdateBtn" style="border-color: #f59e0b; color: #fde68a;">Roll Back to Stable</button>
                     <button type="button" class="outline hidden" id="dismissUpdateBtn" style="border-color: rgba(255,255,255,0.2); color: #94a3b8;">Dismiss</button>
                 </div>
             </div>
@@ -1394,6 +1497,29 @@
         </article>
     </main>
 
+    <dialog id="betaChannelDlg">
+        <div class="update-modal-card">
+            <h2><span class="update-modal-badge">Beta</span> Switch to Beta Updates?</h2>
+            <p>Beta releases include experimental features and early fixes before they reach the Stable channel. They may contain bugs or require a reboot.</p>
+            <p>You can switch back to Stable at any time using this toggle or by running <code>quadrf update --channel stable</code>.</p>
+            <footer>
+                <button type="button" id="betaChannelCancel" class="outline">Cancel</button>
+                <button type="button" id="betaChannelConfirm" class="btn-amber">Enable Beta</button>
+            </footer>
+        </div>
+    </dialog>
+
+    <dialog id="rollbackDlg">
+        <div class="update-modal-card">
+            <h2><span class="update-modal-badge">Rollback</span> Roll Back to Stable?</h2>
+            <p id="rollbackDlgDesc">This will downgrade QuadRF packages to the current Stable release. A reboot may be required if kernel drivers or boot files changed.</p>
+            <footer>
+                <button type="button" id="rollbackCancel" class="outline">Cancel</button>
+                <button type="button" id="rollbackConfirm" class="btn-amber">Roll Back to Stable</button>
+            </footer>
+        </div>
+    </dialog>
+
     <dialog id="txNoticeDlg">
         <div class="tx-notice-card">
         <h2>Safety, Regulatory, and Lawful Use Agreement</h2>
@@ -1494,21 +1620,51 @@
             window.open('/setup/security/', '_blank', 'noopener');
         });
 
+        const updateChannelApi = '{{ url_for("system_update_channel") }}';
         const updateCheckApi = '{{ url_for("system_update_check") }}';
         const updateApplyApi = '{{ url_for("system_update_apply") }}';
         const updateStatusApi = '{{ url_for("system_update_status") }}';
+        const updateChannelSeg = document.getElementById('updateChannelSeg');
+        const updateChannelBetaToggle = document.getElementById('updateChannelBetaToggle');
+        const channelStableBtn = document.getElementById('channelStableBtn');
+        const channelBetaBtn = document.getElementById('channelBetaBtn');
+        const betaChannelDlg = document.getElementById('betaChannelDlg');
+        const betaChannelCancel = document.getElementById('betaChannelCancel');
+        const betaChannelConfirm = document.getElementById('betaChannelConfirm');
+        const rollbackDlg = document.getElementById('rollbackDlg');
+        const rollbackDlgDesc = document.getElementById('rollbackDlgDesc');
+        const rollbackCancel = document.getElementById('rollbackCancel');
+        const rollbackConfirm = document.getElementById('rollbackConfirm');
         const checkUpdatesBtn = document.getElementById('checkUpdatesBtn');
         const updateBanner = document.getElementById('updateBanner');
         const updateBannerText = document.getElementById('updateBannerText');
         const applyUpdateBtn = document.getElementById('applyUpdateBtn');
+        const rollbackUpdateBtn = document.getElementById('rollbackUpdateBtn');
         const dismissUpdateBtn = document.getElementById('dismissUpdateBtn');
         let updatePollTimer = null;
+        let currentUpdateChannel = 'stable';
+        let pendingRollbackInfo = null;
 
-        function showUpdateBanner(kind, text, { showApply = false, showDismiss = true } = {}) {
+        function setUpdateChannelUi(channel) {
+            const normalized = channel === 'beta' ? 'beta' : 'stable';
+            currentUpdateChannel = normalized;
+            updateChannelBetaToggle.checked = normalized === 'beta';
+            channelStableBtn.setAttribute('aria-pressed', normalized === 'stable' ? 'true' : 'false');
+            channelBetaBtn.setAttribute('aria-pressed', normalized === 'beta' ? 'true' : 'false');
+        }
+
+        function setUpdateControlsBusy(busy, btnText) {
+            checkUpdatesBtn.disabled = busy;
+            if (btnText) checkUpdatesBtn.textContent = btnText;
+            updateChannelSeg.classList.toggle('disabled', busy);
+        }
+
+        function showUpdateBanner(kind, text, { showApply = false, showRollback = false, showDismiss = true } = {}) {
             if (!text) {
                 updateBanner.classList.add('hidden');
                 updateBannerText.textContent = '';
                 applyUpdateBtn.classList.add('hidden');
+                rollbackUpdateBtn.classList.add('hidden');
                 dismissUpdateBtn.classList.add('hidden');
                 return;
             }
@@ -1516,6 +1672,7 @@
             updateBanner.classList.add(kind);
             updateBannerText.textContent = text;
             applyUpdateBtn.classList.toggle('hidden', !showApply);
+            rollbackUpdateBtn.classList.toggle('hidden', !showRollback);
             dismissUpdateBtn.classList.toggle('hidden', !showDismiss);
         }
 
@@ -1531,30 +1688,30 @@
                 const res = await fetch(updateStatusApi, { cache: 'no-store' });
                 if (!res.ok) return;
                 const data = await res.json();
+                if (data.channel) setUpdateChannelUi(data.channel);
                 if (data.state === 'running') {
-                    checkUpdatesBtn.disabled = true;
-                    checkUpdatesBtn.textContent = 'Updating…';
-                    showUpdateBanner('success', data.message || 'Installing QuadRF update…', { showApply: false, showDismiss: false });
+                    setUpdateControlsBusy(true, 'Updating…');
+                    showUpdateBanner('success', data.message || 'Installing QuadRF update…', { showApply: false, showRollback: false, showDismiss: false });
                     if (!updatePollTimer) {
                         updatePollTimer = setInterval(pollUpdateStatus, 1500);
                     }
                     return;
                 }
                 stopUpdatePoll();
-                checkUpdatesBtn.disabled = false;
-                checkUpdatesBtn.textContent = 'Check for Updates';
+                setUpdateControlsBusy(false, 'Check for Updates');
                 if (data.state === 'done') {
+                    pendingRollbackInfo = null;
                     let msg = data.message || 'Update complete.';
                     if (data.reboot_required) {
                         msg += ' Reboot recommended to apply boot or driver changes.';
                     }
-                    showUpdateBanner('success', msg, { showApply: false, showDismiss: true });
+                    showUpdateBanner('success', msg, { showApply: false, showRollback: false, showDismiss: true });
                     logToConsole('quadrf update', msg);
                     fetchApps();
                     fetchState();
                 } else if (data.state === 'error') {
                     const errMsg = data.message || 'Update failed.';
-                    showUpdateBanner('error', errMsg, { showApply: false, showDismiss: true });
+                    showUpdateBanner('error', errMsg, { showApply: false, showRollback: false, showDismiss: true });
                     logToConsole('quadrf update', errMsg, true);
                 }
             } catch (e) {
@@ -1562,45 +1719,98 @@
             }
         }
 
-        checkUpdatesBtn.addEventListener('click', async () => {
-            checkUpdatesBtn.disabled = true;
-            checkUpdatesBtn.textContent = 'Checking…';
-            showUpdateBanner('success', 'Synchronizing clock and checking for QuadRF updates…', { showApply: false, showDismiss: false });
+        async function runUpdateCheck(prefixMessage = '') {
+            setUpdateControlsBusy(true, 'Checking…');
+            pendingRollbackInfo = null;
+            const checkMsg = prefixMessage
+                ? `${prefixMessage} Checking for QuadRF updates…`
+                : 'Synchronizing clock and checking for QuadRF updates…';
+            showUpdateBanner('success', checkMsg, { showApply: false, showRollback: false, showDismiss: false });
             try {
                 const res = await fetch(updateCheckApi, { method: 'POST' });
                 const data = await res.json();
+                if (data.channel) setUpdateChannelUi(data.channel);
                 if (!res.ok || data.status === 'error') {
                     throw new Error(data.message || 'Update check failed');
                 }
+                const ch = data.channel || currentUpdateChannel;
+                const chLabel = ch === 'beta' ? 'beta channel' : 'stable channel';
                 if (data.up_to_date) {
-                    let msg = `QuadRF software is up to date (v${data.current_version || 'unknown'}).`;
-                    if (data.reboot_required) {
-                        msg += ' A reboot is pending from a previous update.';
+                    const downgrades = data.downgrades || [];
+                    if (ch === 'stable' && downgrades.length > 0) {
+                        const targetVer = data.stable_version || downgrades[0].candidate;
+                        pendingRollbackInfo = {
+                            current: data.current_version || 'unknown',
+                            target: targetVer,
+                            count: downgrades.length,
+                        };
+                        let msg = `Installed v${pendingRollbackInfo.current} is newer than Stable (v${targetVer}). You can roll back to Stable now or wait for the next Stable release.`;
+                        if (prefixMessage) msg = `${prefixMessage} ${msg}`;
+                        showUpdateBanner('success', msg, { showApply: false, showRollback: true, showDismiss: true });
+                        logToConsole('quadrf update --check', msg);
+                    } else {
+                        let msg = `QuadRF software is up to date (v${data.current_version || 'unknown'}, ${chLabel}).`;
+                        if (prefixMessage) msg = `${prefixMessage} ${msg}`;
+                        if (data.reboot_required) {
+                            msg += ' A reboot is pending from a previous update.';
+                        }
+                        showUpdateBanner('success', msg, { showApply: false, showRollback: false, showDismiss: true });
+                        logToConsole('quadrf update --check', msg);
                     }
-                    showUpdateBanner('success', msg, { showApply: false, showDismiss: true });
-                    logToConsole('quadrf update --check', msg);
                 } else {
                     const pkgs = (data.updates || []).map(u => `${u.package} (${u.installed} → ${u.candidate})`).join(', ');
-                    const msg = `${data.updates.length} update(s) available: ${pkgs}`;
-                    showUpdateBanner('success', msg, { showApply: true, showDismiss: true });
+                    let msg = `${data.updates.length} update(s) available (${chLabel}): ${pkgs}`;
+                    if (prefixMessage) msg = `${prefixMessage} ${msg}`;
+                    showUpdateBanner('success', msg, { showApply: true, showRollback: false, showDismiss: true });
                     logToConsole('quadrf update --check', msg);
                 }
             } catch (e) {
-                showUpdateBanner('error', e.message || 'Update check failed.', { showApply: false, showDismiss: true });
+                showUpdateBanner('error', e.message || 'Update check failed.', { showApply: false, showRollback: false, showDismiss: true });
                 logToConsole('quadrf update --check', e.message || 'failed', true);
             } finally {
-                checkUpdatesBtn.disabled = false;
-                checkUpdatesBtn.textContent = 'Check for Updates';
+                setUpdateControlsBusy(false, 'Check for Updates');
             }
-        });
+        }
 
-        applyUpdateBtn.addEventListener('click', async () => {
-            applyUpdateBtn.disabled = true;
-            checkUpdatesBtn.disabled = true;
-            checkUpdatesBtn.textContent = 'Updating…';
-            showUpdateBanner('success', 'Starting background update… The web interface may briefly reconnect.', { showApply: false, showDismiss: false });
+        async function switchUpdateChannel(channel) {
+            setUpdateControlsBusy(true, 'Switching…');
+            showUpdateBanner('success', `Switching update channel to ${channel}…`, { showApply: false, showRollback: false, showDismiss: false });
             try {
-                const res = await fetch(updateApplyApi, { method: 'POST' });
+                const res = await fetch(updateChannelApi, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ channel }),
+                });
+                const data = await res.json();
+                if (!res.ok || data.status === 'error') {
+                    throw new Error(data.message || 'Failed to switch update channel');
+                }
+                setUpdateChannelUi(data.channel || channel);
+                logToConsole('quadrf update --channel', `Update channel set to ${data.channel || channel}.`);
+                const label = (data.channel || channel) === 'beta' ? 'Switched to Beta channel.' : 'Switched to Stable channel.';
+                await runUpdateCheck(label);
+            } catch (e) {
+                setUpdateChannelUi(currentUpdateChannel);
+                setUpdateControlsBusy(false, 'Check for Updates');
+                showUpdateBanner('error', e.message || 'Failed to switch update channel.', { showApply: false, showRollback: false, showDismiss: true });
+                logToConsole('quadrf update --channel', e.message || 'failed', true);
+            }
+        }
+
+        async function startBackgroundUpdate({ downgrade = false } = {}) {
+            applyUpdateBtn.disabled = true;
+            rollbackUpdateBtn.disabled = true;
+            setUpdateControlsBusy(true, downgrade ? 'Rolling back…' : 'Updating…');
+            const startText = downgrade
+                ? 'Starting rollback to Stable… The web interface may briefly reconnect.'
+                : 'Starting background update… The web interface may briefly reconnect.';
+            showUpdateBanner('success', startText, { showApply: false, showRollback: false, showDismiss: false });
+            try {
+                const res = await fetch(updateApplyApi, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ downgrade }),
+                });
                 const data = await res.json();
                 if (!res.ok || data.status === 'error') {
                     throw new Error(data.message || 'Failed to start update');
@@ -1608,13 +1818,47 @@
                 stopUpdatePoll();
                 updatePollTimer = setInterval(pollUpdateStatus, 1500);
             } catch (e) {
-                checkUpdatesBtn.disabled = false;
-                checkUpdatesBtn.textContent = 'Check for Updates';
-                showUpdateBanner('error', e.message || 'Failed to start update.', { showApply: false, showDismiss: true });
+                setUpdateControlsBusy(false, 'Check for Updates');
+                showUpdateBanner('error', e.message || 'Failed to start update.', { showApply: false, showRollback: false, showDismiss: true });
                 logToConsole('quadrf update', e.message || 'failed', true);
             } finally {
                 applyUpdateBtn.disabled = false;
+                rollbackUpdateBtn.disabled = false;
             }
+        }
+
+        channelStableBtn.addEventListener('click', () => {
+            if (currentUpdateChannel === 'stable') return;
+            switchUpdateChannel('stable');
+        });
+
+        channelBetaBtn.addEventListener('click', () => {
+            if (currentUpdateChannel === 'beta') return;
+            betaChannelDlg.showModal();
+        });
+
+        betaChannelCancel.addEventListener('click', () => betaChannelDlg.close());
+        betaChannelDlg.addEventListener('click', (e) => { if (e.target === betaChannelDlg) betaChannelDlg.close(); });
+        betaChannelConfirm.addEventListener('click', () => {
+            betaChannelDlg.close();
+            switchUpdateChannel('beta');
+        });
+
+        rollbackCancel.addEventListener('click', () => rollbackDlg.close());
+        rollbackDlg.addEventListener('click', (e) => { if (e.target === rollbackDlg) rollbackDlg.close(); });
+        rollbackConfirm.addEventListener('click', () => {
+            rollbackDlg.close();
+            startBackgroundUpdate({ downgrade: true });
+        });
+
+        checkUpdatesBtn.addEventListener('click', () => runUpdateCheck());
+        applyUpdateBtn.addEventListener('click', () => startBackgroundUpdate({ downgrade: false }));
+        rollbackUpdateBtn.addEventListener('click', () => {
+            if (pendingRollbackInfo) {
+                rollbackDlgDesc.textContent =
+                    `This will downgrade ${pendingRollbackInfo.count} QuadRF package(s) from v${pendingRollbackInfo.current} to Stable v${pendingRollbackInfo.target}. A reboot may be required if kernel drivers or boot files changed.`;
+            }
+            rollbackDlg.showModal();
         });
 
         dismissUpdateBtn.addEventListener('click', () => {
@@ -1626,10 +1870,10 @@
                 const res = await fetch(updateStatusApi, { cache: 'no-store' });
                 if (!res.ok) return;
                 const data = await res.json();
+                if (data.channel) setUpdateChannelUi(data.channel);
                 if (data.state === 'running') {
-                    checkUpdatesBtn.disabled = true;
-                    checkUpdatesBtn.textContent = 'Updating…';
-                    showUpdateBanner('success', data.message || 'Installing QuadRF update…', { showApply: false, showDismiss: false });
+                    setUpdateControlsBusy(true, 'Updating…');
+                    showUpdateBanner('success', data.message || 'Installing QuadRF update…', { showApply: false, showRollback: false, showDismiss: false });
                     if (!updatePollTimer) {
                         updatePollTimer = setInterval(pollUpdateStatus, 1500);
                     }

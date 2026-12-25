@@ -1,3 +1,11 @@
+quadrf (1.0.52) trixie; urgency=medium
+
+  * pkg, ci: Publish dual Stable and Beta APT channels on GitHub Pages with tag routing and version guards
+  * cli, man: Add --channel stable|beta, --set-channel, and --downgrade rollback support to quadrf update
+  * gui: Add Stable/Beta channel toggle, Beta confirmation dialog, and Stable rollback prompt to Controls page
+
+ -- QuadRF Engineering <contact@ScaleRF.com>  Fri, 25 Dec 2026 01:21:00 -0800
+
 quadrf (1.0.51) trixie; urgency=medium
 
   * pkg, docs: Migrate third-party repository pins to ScaleRF organization

@@ -30,12 +30,18 @@ network configuration and the desktop layout. Safe to repeat. Needs root.
 .B packages
 List the installed quadrf-* packages and their versions.
 .TP
-.BR "update " [ \-\-check ]
+.BR "update " [ \-\-check "] [" "\-\-channel " \fIstable\fR|\fIbeta\fR "] [" \-\-downgrade ]
 Synchronize the system clock, refresh the QuadRF package repository and
 upgrade the installed QuadRF packages without touching the base Debian or
 Raspberry Pi kernel packages. With
 .B \-\-check
-only report available package updates. Needs root.
+only report available package updates. Use
+.B \-\-channel beta
+to opt in to pre-release beta builds, or
+.B \-\-channel stable
+to return to the stable channel (add
+.B \-\-downgrade
+to roll back immediately from a newer beta version to stable). Needs root.
 .TP
 .BI "tls import " directory
 Install

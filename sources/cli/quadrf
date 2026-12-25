@@ -17,7 +17,7 @@ Usage: quadrf <command> [arguments]
 
   status              service, radio and network state
   apply               re-apply site configuration for the installed packages
-  update [--check]    check for or install QuadRF package updates
+  update [options]    check for or install QuadRF updates (--check, --channel stable|beta, --downgrade)
   packages            installed quadrf-* packages and versions
   callsign [name]     display or update station callsign
   tls import <dir>    install a certificate and private key

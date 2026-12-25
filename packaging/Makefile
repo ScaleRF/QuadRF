@@ -9,7 +9,7 @@
 # container). Cross builds are not set up.
 
 TOP    := $(CURDIR)/..
-OUT    := $(CURDIR)/out
+OUT    ?= $(CURDIR)/out
 SUITE  ?= trixie
 PORT   ?= 8080
 
@@ -55,7 +55,7 @@ key:
 	./repo/export-key.sh
 
 repo:
-	SUITE=$(SUITE) OUT=$(OUT) ./repo/publish.sh
+	SUITE=$(SUITE) OUT=$(OUT) CHANNEL=$(or $(CHANNEL),stable) REPO_DIR=$(or $(REPO_DIR),$(CURDIR)/repo) ALLOW_EMPTY=$(or $(ALLOW_EMPTY),0) CHECK_CHANGELOG=$(or $(CHECK_CHANGELOG),1) ./repo/publish.sh
 
 serve: repo
 	QUADRF_REPO_PORT=$(PORT) ./repo/serve.sh
