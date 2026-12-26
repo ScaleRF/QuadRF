@@ -344,6 +344,11 @@ _SDR_STATUS_CACHE_TIME = 0.0
 _SDR_STATUS_CACHE_TTL = 0.25
 
 
+def _parse_pll_locked(line):
+    parts = line.split(":", 1)
+    return len(parts) == 2 and parts[1].strip().upper() == "LOCKED"
+
+
 def get_sdr_status(force=False):
     """Runs the CLI status commands and parses the output fault-tolerantly."""
     global _SDR_STATUS_CACHE, _SDR_STATUS_CACHE_TIME
@@ -367,8 +372,8 @@ def get_sdr_status(force=False):
             if rx_proc.returncode == 0:
                 for line in rx_proc.stdout.split('\n'):
                     line = line.strip()
-                    if line.startswith("- PLL Lock:"): 
-                        state['rx_pll_locked'] = "LOCKED" in line
+                    if line.startswith("- PLL Lock:"):
+                        state['rx_pll_locked'] = _parse_pll_locked(line)
                     elif line.startswith("- LO Frequency:"): 
                         try: state['rx_freq'] = float(line.split(':', 1)[1].replace('MHz','').strip())
                         except ValueError: pass
@@ -426,8 +431,8 @@ def get_sdr_status(force=False):
             if tx_proc.returncode == 0:
                 for line in tx_proc.stdout.split('\n'):
                     line = line.strip()
-                    if line.startswith("- PLL Lock:"): 
-                        state['tx_pll_locked'] = "LOCKED" in line
+                    if line.startswith("- PLL Lock:"):
+                        state['tx_pll_locked'] = _parse_pll_locked(line)
                     elif line.startswith("- Tx is"): 
                         state['tx_on'] = "ON" in line
                     elif line.startswith("- LO Frequency:"): 

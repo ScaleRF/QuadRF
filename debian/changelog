@@ -1,3 +1,9 @@
+quadrf (1.0.53~beta.1) trixie; urgency=medium
+
+  * gui: Fix RX/TX PLL Lock status parsing so UNLOCKED is not matched as LOCKED
+
+ -- QuadRF Engineering <contact@ScaleRF.com>  Fri, 25 Dec 2026 01:32:00 -0800
+
 quadrf (1.0.52) trixie; urgency=medium
 
   * pkg, ci: Publish dual Stable and Beta APT channels on GitHub Pages with tag routing and version guards
