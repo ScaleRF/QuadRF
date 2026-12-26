@@ -1,3 +1,9 @@
+quadrf (1.0.53~beta.2) trixie; urgency=medium
+
+  * demos: Hold one NTSC white level per field using 2.2 us window histogram and add --white <IRE> option (#3)
+
+ -- QuadRF Engineering <contact@ScaleRF.com>  Sat, 26 Dec 2026 15:25:00 -0800
+
 quadrf (1.0.53~beta.1) trixie; urgency=medium
 
   * gui: Fix RX/TX PLL Lock status parsing so UNLOCKED is not matched as LOCKED
