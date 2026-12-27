@@ -78,6 +78,7 @@ install(FILES sources/fpga/quadrf-25.svf
         DESTINATION ${datadir}/fpga)
 install(FILES sources/fpga/board/rpi5_lfe5u25f.cfg DESTINATION ${datadir}/openocd/board)
 install(FILES sources/fpga/board/rpi5_lfe5u45f.cfg DESTINATION ${datadir}/openocd/board)
+install(FILES sources/fpga/board/rpi5_ecp5_flash.cfg DESTINATION ${datadir}/openocd/board)
 install(FILES sources/fpga/interface/rpi5_ecp5_gpio.cfg DESTINATION ${datadir}/openocd/interface)
 install(FILES sources/fpga/drivers/csi/fpga_csi.h DESTINATION ${includedir})
 install(FILES sources/systemd/load-quadrf.service DESTINATION ${unitdir})
