@@ -11,7 +11,7 @@ RemainAfterExit=yes
 TimeoutStartSec=120
 TimeoutStopSec=15
 KillMode=process
-ExecStart=/usr/sbin/quadrf-load
+ExecStart=/usr/sbin/quadrf-load --skip-if-loaded
 ExecStart=-/usr/bin/bist
 
 [Install]

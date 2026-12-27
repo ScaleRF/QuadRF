@@ -1,9 +1,23 @@
-.TH QUADRF-LOAD 8 "October 2026" "QuadRF" "QuadRF"
+.TH QUADRF-LOAD 8 "December 2026" "QuadRF" "QuadRF"
 .SH NAME
-quadrf-load \- program the FPGA and bring up the QuadRF radio
+quadrf-load \- program the FPGA SRAM or SPI flash and bring up the QuadRF radio
 .SH SYNOPSIS
 .B quadrf-load
-.RB [ \-\-detect ]
+.RB [ \-\-skip\-if\-loaded ]
+.br
+.B quadrf-load
+.B \-\-detect
+.br
+.B quadrf-load
+.B \-\-flash
+.RI [ file ]
+.RB [ \-\-no\-init ]
+.br
+.B quadrf-load
+.B \-\-flash\-probe
+.br
+.B quadrf-load
+.B \-\-flash\-erase
 .SH DESCRIPTION
 Unloads
 .BR fpga_csi ,
@@ -12,7 +26,7 @@ programs the matching
 .I /usr/share/quadrf/fpga/quadrf-45.svf
 or
 .I /usr/share/quadrf/fpga/quadrf-25.svf
-bitstream, loads the
+bitstream into SRAM, loads the
 .B fpga-dsi
 and
 .B fpga-csi
@@ -24,8 +38,91 @@ runs
 after this program.
 .PP
 .B load-quadrf.service
-runs this at boot. It is safe to run again by hand, which is the quickest way
-to recover a board that has lost its bitstream.
+runs
+.B quadrf-load \-\-skip\-if\-loaded
+at boot so boards that already booted from SPI flash (or kept SRAM across a warm
+Pi reboot) come up without re-loading SRAM, while blank-flash boards load SRAM
+automatically. Running
+.B quadrf-load
+by hand with no options always forces a fresh SRAM load, which is the quickest
+way to recover a board that has lost its bitstream.
+.SH OPTIONS
+.TP
+.B \-\-skip\-if\-loaded
+Non-destructively read the ECP5 status register and skip SRAM programming if
+the FPGA is already configured
+.RB ( DONE=1 ,
+no error flags). Still loads
+.B fpga-dsi
+and
+.B fpga-csi
+and runs
+.BR "quadrf-jtag \-\-init" .
+If a packaged bitstream stamp exists in
+.I /var/lib/quadrf/bitstream.sha256
+(written by previous default loads/flashes) and differs from the currently
+installed packaged
+.I .svf
+file (for example after a package upgrade), SRAM is reloaded with the updated
+bitstream. Custom files flashed with
+.B \-\-flash
+.I file
+clear the stamp so reboots preserve the custom flash image.
+.TP
+.B \-\-detect
+Probe the JTAG chain and print only
+.B 25
+or
+.B 45
+on standard output. Restores
+.B fpga_csi
+if it was loaded beforehand.
+.TP
+.BI \-\-flash " [file]"
+Program the external SPI flash connected to the ECP5 over JTAG using OpenOCD's
+native
+.B lattice
+and
+.B jtagspi
+drivers, verify the full readback, trigger
+.B lattice refresh
+so the FPGA boots directly from SPI flash, confirm
+.B DONE
+in the ECP5 status register, then reload drivers and run
+.BR "quadrf-jtag \-\-init" .
+When
+.I file
+is omitted, uses
+.I /usr/share/quadrf/fpga/quadrf-45.bit
+or
+.I quadrf-25.bit
+if present, otherwise extracts the raw (encrypted) bitstream directly from the
+matching packaged
+.I .svf
+file. Explicit
+.IR .bit ,
+.IR .bin ,
+or
+.I .svf
+files are accepted and checked against the detected FPGA variant before
+writing.
+.TP
+.B \-\-no\-init
+Used with
+.BR \-\-flash .
+Skips reloading
+.BR fpga-dsi / fpga-csi
+and running
+.BR "quadrf-jtag \-\-init" ,
+which is useful when bench-flashing standalone or chained phased-array tiles.
+.TP
+.B \-\-flash\-probe
+Detect the FPGA variant and probe the attached SPI flash (JEDEC ID and size)
+without modifying flash contents. Restores FPGA SRAM if flash is blank and the
+board was configured beforehand.
+.TP
+.B \-\-flash\-erase
+Erase the external SPI flash so the FPGA reverts to blank flash.
 .PP
 The OpenOCD binary comes from
 .B QUADRF_OPENOCD
@@ -47,7 +144,14 @@ LFE5U-25F bitstream.
 .I /usr/share/quadrf/openocd/board/rpi5_lfe5u45f.cfg
 .TQ
 .I /usr/share/quadrf/openocd/board/rpi5_lfe5u25f.cfg
-OpenOCD board configuration for each ECP5 variant.
+.TQ
+.I /usr/share/quadrf/openocd/board/rpi5_ecp5_flash.cfg
+OpenOCD board and SPI flash configurations for each ECP5 variant.
+.TP
+.I /var/lib/quadrf/bitstream.sha256
+SHA-256 stamp of the last packaged bitstream loaded or flashed, used by
+.B \-\-skip\-if\-loaded
+to detect packaged bitstream updates.
 .SH SEE ALSO
 .BR quadrf (1),
 .BR quadrf-jtag (1),

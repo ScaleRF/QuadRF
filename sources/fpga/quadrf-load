@@ -2,9 +2,15 @@
 # QuadRF FPGA / CSI-DSI boot loader for LFE5U-25F and LFE5U-45F.
 #
 # With no arguments: auto-detect the FPGA JTAG IDCODE, select its
-# SVF and board/TAP config, program, then initialize the RF interface.
+# SVF and board/TAP config, program SRAM, then initialize the RF interface.
 # --detect: emit ONLY "25" or "45" on stdout (diagnostics on stderr). This
 # allows factory scripts to confirm the exact device before attempting OTP.
+# --flash [FILE]: program the external SPI flash via OpenOCD jtagspi, verify
+# readback, boot the FPGA directly from flash (lattice refresh), then bring
+# up drivers and RF interface (unless --no-init is passed).
+# --flash-probe: detect the FPGA and probe the external SPI flash JEDEC ID
+# and geometry without modifying flash.
+# --flash-erase: erase the external SPI flash.
 #
 set -eu
 
@@ -13,12 +19,18 @@ quadrf_load_conf
 
 SEARCH_DIR=/usr/share/quadrf/openocd
 FPGA_DIR=/usr/share/quadrf/fpga
+STAMP_FILE=/var/lib/quadrf/bitstream.sha256
 BASE_BOARD="$SEARCH_DIR/board/rpi5_lfe5u45f.cfg"
+FLASH_BOARD="$SEARCH_DIR/board/rpi5_ecp5_flash.cfg"
 TEMP_DIR=''
 BOARD_25='board/rpi5_lfe5u25f.cfg'
 RELOAD_CSI=0
+OPERATION=load
+FLASH_FILE=''
+NO_INIT=0
+SKIP_IF_LOADED=0
 
-# Remove only loader-created RAM files, and restore CSI after --detect.
+# Remove only loader-created RAM files, and restore CSI after --detect/--flash-probe.
 cleanup() {
     rc=$?
     trap - EXIT
@@ -31,6 +43,13 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+ensure_temp_dir() {
+    if [ -z "$TEMP_DIR" ]; then
+        TEMP_DIR=$(mktemp -d /run/quadrf-openocd.XXXXXXXX) || return 1
+        chmod 0700 "$TEMP_DIR"
+    fi
+}
 
 # Accept a separately installed 25F board definition, but do not require it.
 # Both devices use the same Pi 5 JTAG GPIO wiring and 8-bit TAP instruction
@@ -51,8 +70,7 @@ prepare_25f_board() {
         echo 'quadrf-load: 45F board config has unexpected layout; refusing to derive 25F' >&2
         return 1
     fi
-    TEMP_DIR=$(mktemp -d /run/quadrf-openocd.XXXXXXXX) || return 1
-    chmod 0700 "$TEMP_DIR"
+    ensure_temp_dir || return 1
     BOARD_25="$TEMP_DIR/rpi5_lfe5u25f.cfg"
     sed -e 's/lfe5u45f/lfe5u25f/g' \
         -e 's/0x41112043/0x41111043/Ig' \
@@ -66,16 +84,104 @@ prepare_25f_board() {
     echo 'quadrf-load: using RAM-derived 25F OpenOCD board config' >&2
 }
 
-usage() {
-    echo 'Usage: quadrf-load [--detect]' >&2
-    exit 2
+prepare_flash_board() {
+    if [ -r "$FLASH_BOARD" ]; then
+        return 0
+    fi
+    ensure_temp_dir || return 1
+    FLASH_BOARD="$TEMP_DIR/rpi5_ecp5_flash.cfg"
+    cat >"$FLASH_BOARD" <<'EOF'
+source [find interface/rpi5_ecp5_gpio.cfg]
+reset_config none
+if { ![info exists CHIPNAME] } { set CHIPNAME ecp5 }
+if { ![info exists EXPECTED_IDCODE] } { error "EXPECTED_IDCODE must be set" }
+jtag newtap $CHIPNAME tap -irlen 8 -irmask 0x83 -ircapture 0x1 -expected-id $EXPECTED_IDCODE
+pld create $CHIPNAME.pld lattice -chain-position $CHIPNAME.tap
+target create $CHIPNAME.proxy testee -chain-position $CHIPNAME.tap
+flash bank $CHIPNAME.spi jtagspi 0 0 0 0 $CHIPNAME.proxy -pld $CHIPNAME.pld
+EOF
 }
 
-case "$#:$*" in
-    '0:') OPERATION=load ;;
-    '1:--detect') OPERATION=detect ;;
-    *) usage ;;
-esac
+usage() {
+    cat >&2 <<'EOF'
+Usage: quadrf-load [options]
+
+  (no options)        detect FPGA, load SRAM via SVF, reload drivers, run quadrf-jtag --init
+  --skip-if-loaded    skip SRAM reload if the FPGA is already configured (e.g. booted from
+                      SPI flash or warm Pi reboot) and matches the packaged bitstream; still
+                      loads drivers and runs quadrf-jtag --init (used by load-quadrf.service)
+  --detect            detect FPGA variant and print "25" or "45"
+  --flash [FILE]      program external SPI flash via OpenOCD, verify, boot from flash,
+                      and initialize the radio (FILE: .bit, .bin, or .svf; default uses
+                      the packaged bitstream for the detected FPGA)
+  --flash-probe       detect FPGA and probe SPI flash JEDEC ID / geometry (read-only)
+  --flash-erase       erase external SPI flash
+  --no-init           with --flash: skip driver reload and quadrf-jtag --init
+  -h, --help          show this help
+EOF
+    exit "${1:-2}"
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --detect)
+            [ "$OPERATION" = load ] || usage 2
+            OPERATION=detect
+            shift
+            ;;
+        --flash)
+            [ "$OPERATION" = load ] || usage 2
+            OPERATION=flash
+            shift
+            if [ $# -gt 0 ]; then
+                case "$1" in
+                    -*) ;;
+                    *) FLASH_FILE=$1; shift ;;
+                esac
+            fi
+            ;;
+        --flash=*)
+            [ "$OPERATION" = load ] || usage 2
+            OPERATION=flash
+            FLASH_FILE=${1#--flash=}
+            [ -n "$FLASH_FILE" ] || usage 2
+            shift
+            ;;
+        --flash-probe)
+            [ "$OPERATION" = load ] || usage 2
+            OPERATION=flash_probe
+            shift
+            ;;
+        --flash-erase)
+            [ "$OPERATION" = load ] || usage 2
+            OPERATION=flash_erase
+            shift
+            ;;
+        --skip-if-loaded)
+            SKIP_IF_LOADED=1
+            shift
+            ;;
+        --no-init)
+            NO_INIT=1
+            shift
+            ;;
+        -h|--help)
+            usage 0
+            ;;
+        *)
+            usage 2
+            ;;
+    esac
+done
+
+if [ "$NO_INIT" -eq 1 ] && [ "$OPERATION" != flash ]; then
+    echo 'quadrf-load: --no-init is only valid with --flash' >&2
+    usage 2
+fi
+if [ "$SKIP_IF_LOADED" -eq 1 ] && [ "$OPERATION" != load ]; then
+    echo 'quadrf-load: --skip-if-loaded cannot be combined with --detect or --flash*' >&2
+    usage 2
+fi
 
 if ! OPENOCD="$(quadrf_openocd)"; then
     echo 'quadrf-load: OpenOCD unavailable (install quadrf-openocd or openocd)' >&2
@@ -83,7 +189,7 @@ if ! OPENOCD="$(quadrf_openocd)"; then
 fi
 
 # Scan actual JTAG IDCODEs; never use a board version from the environment.
-# Both TAP declarations enforce the correct ID before any SVF is sent.
+# Both TAP declarations enforce the correct ID before any SVF or flash op is sent.
 # OpenOCD's 'jtag cget TAP -idcode' reports the observed hardware ID.
 # Match an exact marker and exit status; never infer a variant from an error
 # string or silently default to a device when neither probe succeeds.
@@ -92,10 +198,12 @@ detect_fpga() {
         case "$variant" in
             45) board=board/rpi5_lfe5u45f.cfg
                 tap=lfe5u45f.tap
+                chip=lfe5u45f
                 expected=0x41112043 ;;
             25) prepare_25f_board || return 1
                 board=$BOARD_25
                 tap=lfe5u25f.tap
+                chip=lfe5u25f
                 expected=0x41111043 ;;
         esac
         case "$board" in
@@ -117,6 +225,7 @@ detect_fpga() {
                 FPGA_VARIANT=$variant
                 BOARD=$board_path
                 TAP=$tap
+                CHIP=$chip
                 IDCODE=$expected
                 echo "quadrf-load: detected LFE5U-${variant}F (IDCODE $expected)" >&2
                 return 0
@@ -131,56 +240,369 @@ detect_fpga() {
 }
 
 # The CSI kernel module must release the GPIO/JTAG bus before OpenOCD
-# accesses it. In --detect mode restore that module if it was loaded before
-# probing (a status check may momentarily interrupt CSI streaming).
+# accesses it. In --detect / --flash-probe mode restore that module if it was
+# loaded before probing (a probe may momentarily interrupt CSI streaming).
 unload_csi() {
     lsmod | grep -q '^fpga_csi' || return 0
-    if command -v fuser >/dev/null 2>&1; then
-        fuser -k /dev/csi_stream0 >/dev/null 2>&1 || true
-        sleep 1
-    fi
-    rmmod fpga_csi &
-    rmmod_pid=$!
-    i=0
-    while kill -0 "$rmmod_pid" 2>/dev/null; do
-        i=$((i + 1))
-        [ "$i" -ge 5 ] && return 1
-        sleep 1
+    attempt=0
+    while [ "$attempt" -lt 4 ] && lsmod | grep -q '^fpga_csi'; do
+        attempt=$((attempt + 1))
+        if command -v fuser >/dev/null 2>&1; then
+            fuser -k /dev/csi_stream0 >/dev/null 2>&1 || true
+        fi
+        sleep 0.2
+        if rmmod fpga_csi 2>/dev/null; then
+            return 0
+        fi
+        sleep 0.3
     done
-    wait "$rmmod_pid" 2>/dev/null || true
+    ! lsmod | grep -q '^fpga_csi'
 }
 
-if [ "$OPERATION" = detect ] && lsmod | grep -q '^fpga_csi'; then
+# Prepare a validated raw bitstream (.bit/.bin) for jtagspi, or detect a
+# Diamond SPI-flash SVF (SPI_MODE 0x3A). Refuses device mismatches (25F vs 45F)
+# and invalid non-ECP5 inputs before touching SPI flash.
+# Sets FLASH_MODE ("jtagspi" or "svf") and FLASH_IMAGE.
+prepare_flash_image() {
+    src_file=$1
+    if [ -z "$src_file" ]; then
+        if [ -r "$FPGA_DIR/quadrf-$FPGA_VARIANT.bit" ]; then
+            src_file="$FPGA_DIR/quadrf-$FPGA_VARIANT.bit"
+        else
+            src_file="$FPGA_DIR/quadrf-$FPGA_VARIANT.svf"
+        fi
+    fi
+    if [ ! -r "$src_file" ]; then
+        echo "quadrf-load: missing FPGA bitstream: $src_file" >&2
+        return 1
+    fi
+
+    ensure_temp_dir || return 1
+    out_bin="$TEMP_DIR/flash.bit"
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        case "$src_file" in
+            *.bit|*.bin)
+                FLASH_MODE=jtagspi
+                FLASH_IMAGE=$src_file
+                return 0
+                ;;
+            *)
+                echo 'quadrf-load: python3 is required to extract flash bitstream from .svf' >&2
+                return 1
+                ;;
+        esac
+    fi
+
+    meta=$(python3 - "$src_file" "$out_bin" "$FPGA_VARIANT" <<'PY'
+import re
+import sys
+
+src_path, out_path, variant = sys.argv[1:4]
+expected_id = "41112043" if variant == "45" else "41111043"
+other_id = "41111043" if variant == "45" else "41112043"
+other_part = "LFE5U-25F" if variant == "45" else "LFE5U-45F"
+
+PREAMBLES = {
+    bytes.fromhex("ffffbdb3"): "unencrypted",
+    bytes.fromhex("ffffbfb3"): "encrypted",
+    bytes.fromhex("ffffbeb3"): "encrypted-ip-eval",
+    bytes.fromhex("ffffbcb3"): "encrypted-ip-eval-key",
+}
+BITREV = bytes(int(f"{b:08b}"[::-1], 2) for b in range(256))
+
+with open(src_path, "rb") as f:
+    data = f.read()
+
+if not data:
+    sys.exit("quadrf-load: bitstream file is empty")
+
+def detect_preamble(buf):
+    head = buf[:65536]
+    for marker, kind in PREAMBLES.items():
+        pos = head.find(marker)
+        if pos != -1:
+            return pos, kind
+    return -1, None
+
+def is_svf(path, buf):
+    if path.lower().endswith(".svf"):
+        return True
+    sample = buf[:4096]
+    if b"\x00" in sample:
+        return False
+    return b"SIR" in sample and b"SDR" in sample
+
+if is_svf(src_path, data):
+    text = data.decode("ascii", errors="ignore")
+    upper = text.upper()
+    if other_part in upper or f"TDO  ({other_id})" in upper or f"TDO ({other_id})" in upper:
+        if expected_id not in upper:
+            sys.exit(
+                f"quadrf-load: refusing to flash {src_path}: targets {other_part}, "
+                f"but detected LFE5U-{variant}F"
+            )
+    has_burst = bool(re.search(r"\bSIR\s+8\s+TDI\s*\(\s*7A\s*\)", upper))
+    has_spi_mode = bool(re.search(r"\bSIR\s+8\s+TDI\s*\(\s*3A\s*\)", upper))
+    if has_spi_mode and not has_burst:
+        print(f"svf\t{src_path}\tspi-svf\t{len(data)}")
+        sys.exit(0)
+    if not has_burst:
+        sys.exit(
+            f"quadrf-load: {src_path} has neither LSC_BITSTREAM_BURST (0x7A) nor SPI_MODE (0x3A)"
+        )
+    matches = re.findall(r"SDR\s+(\d+)\s+TDI\s*\(([^)]+)\)", text, re.S)
+    if not matches:
+        sys.exit(f"quadrf-load: no SDR bitstream payload found in {src_path}")
+    nbits_s, hx = max(matches, key=lambda item: int(item[0]))
+    hx_clean = re.sub(r"\s+", "", hx)
+    if len(hx_clean) % 2 != 0:
+        hx_clean = "0" + hx_clean
+    raw = bytes.fromhex(hx_clean)[::-1].translate(BITREV)
+    pos, kind = detect_preamble(raw)
+    if pos == -1:
+        sys.exit(f"quadrf-load: extracted payload from {src_path} lacks a valid ECP5 sync preamble")
+    with open(out_path, "wb") as out:
+        out.write(raw)
+    print(f"jtagspi\t{out_path}\t{kind}\t{len(raw)}")
+    sys.exit(0)
+
+# Raw .bit / .bin file
+pos, kind = detect_preamble(data)
+if pos == -1:
+    sys.exit(f"quadrf-load: {src_path} does not contain a valid Lattice ECP5 sync preamble")
+header_text = data[:pos].decode("ascii", errors="ignore").upper()
+if other_part in header_text and f"LFE5U-{variant}F" not in header_text:
+    sys.exit(
+        f"quadrf-load: refusing to flash {src_path}: header targets {other_part}, "
+        f"but detected LFE5U-{variant}F"
+    )
+print(f"jtagspi\t{src_path}\t{kind}\t{len(data)}")
+PY
+    ) || return 1
+
+    old_ifs=$IFS
+    IFS=$(printf '\t')
+    set -- $meta
+    IFS=$old_ifs
+    FLASH_MODE=$1
+    FLASH_IMAGE=$2
+    FLASH_KIND=$3
+    FLASH_BYTES=$4
+    echo "quadrf-load: prepared ${FLASH_KIND} flash image (${FLASH_BYTES} bytes, mode=${FLASH_MODE}) from $src_file" >&2
+}
+
+program_sram_svf() {
+    bitstream=$1
+    [ -r "$bitstream" ] || {
+        echo "quadrf-load: missing FPGA SVF: $bitstream" >&2
+        return 1
+    }
+    svf_progress=
+    [ -t 2 ] && svf_progress='-progress'
+    echo "quadrf-load: programming $bitstream via $TAP" >&2
+    "$OPENOCD" -s "$SEARCH_DIR" -f "$BOARD" \
+        -c "if {[catch {init}]} {shutdown error} else {if {[catch {svf -tap $TAP -quiet $svf_progress $bitstream}]} {shutdown error} else {shutdown}}"
+}
+
+# Track the SHA-256 of the last packaged bitstream loaded or flashed by this Pi
+# so --skip-if-loaded knows to reload SRAM after an apt upgrade ships a newer
+# FPGA bitstream, while still respecting bench-flashed / custom flash images
+# (where no stamp file is present).
+bitstream_hash() {
+    if command -v sha256sum >/dev/null 2>&1 && [ -r "$1" ]; then
+        sha256sum "$1" | awk '{print $1}'
+    fi
+}
+
+write_bitstream_stamp() {
+    h=$(bitstream_hash "$1" || true)
+    [ -n "$h" ] || return 0
+    stamp_dir=$(dirname "$STAMP_FILE")
+    mkdir -p "$stamp_dir" 2>/dev/null || return 0
+    tmp="${STAMP_FILE}.tmp.$$"
+    if printf '%s %s\n' "$FPGA_VARIANT" "$h" >"$tmp" 2>/dev/null; then
+        chmod 0644 "$tmp" 2>/dev/null || true
+        mv -f "$tmp" "$STAMP_FILE" 2>/dev/null || rm -f "$tmp"
+    else
+        rm -f "$tmp" 2>/dev/null || true
+    fi
+}
+
+clear_bitstream_stamp() {
+    rm -f "$STAMP_FILE" 2>/dev/null || true
+}
+
+packaged_bitstream_stale() {
+    [ -r "$STAMP_FILE" ] || return 1
+    cur=$(bitstream_hash "$1" || true)
+    [ -n "$cur" ] || return 1
+    expected="${FPGA_VARIANT} ${cur}"
+    recorded=$(cat "$STAMP_FILE" 2>/dev/null || true)
+    [ "$recorded" != "$expected" ]
+}
+
+# Non-destructive check of the ECP5 status register via LSC_READ_STATUS (0x3C).
+# Returns 0 iff DONE=1, BUSY=0, FAIL=0, and BSE=0; sets FPGA_STATUS.
+fpga_is_configured() {
+    prepare_flash_board || return 1
+    st_out=$("$OPENOCD" -s "$SEARCH_DIR" \
+        -c "set CHIPNAME $CHIP" \
+        -c "set EXPECTED_IDCODE $IDCODE" \
+        -f "$FLASH_BOARD" \
+        -c "if {[catch {init}]} {shutdown error}" \
+        -c "set st [string trim [capture {lattice read_status $CHIP.pld}]]" \
+        -c 'if {[string match "0x*" $st]} { set v [expr {$st}]; set done [expr {($v & 0x00000100) != 0}]; set busy [expr {($v & 0x00001000) != 0}]; set fail [expr {($v & 0x00002000) != 0}]; set bse [expr {($v & 0x03800000) != 0}]; puts "QUADRF_FPGA_STATUS=$st"; puts "QUADRF_FPGA_READY=[expr {$done && !$busy && !$fail && !$bse}]" }' \
+        -c "shutdown" 2>&1) || return 1
+    FPGA_STATUS=$(printf '%s\n' "$st_out" | sed -n 's/^QUADRF_FPGA_STATUS=//p' | tail -n 1)
+    ready=$(printf '%s\n' "$st_out" | sed -n 's/^QUADRF_FPGA_READY=//p' | tail -n 1)
+    [ "$ready" = "1" ]
+}
+
+do_flash_probe() {
+    prepare_flash_board || return 1
+    echo "quadrf-load: probing external SPI flash on LFE5U-${FPGA_VARIANT}F..." >&2
+    probe_out=$("$OPENOCD" -s "$SEARCH_DIR" \
+        -c "set CHIPNAME $CHIP" \
+        -c "set EXPECTED_IDCODE $IDCODE" \
+        -f "$FLASH_BOARD" \
+        -c "if {[catch {init}]} {shutdown error}" \
+        -c "set before_st [string trim [capture {lattice read_status $CHIP.pld}]]" \
+        -c "set was_done 0; if {[string match 0x* \$before_st]} { set was_done [expr {([expr {\$before_st}] & 0x100) != 0}] }" \
+        -c "catch {jtagspi cmd $CHIP.spi 0 0xAB}" \
+        -c "set jedec [string trim [capture {jtagspi cmd $CHIP.spi 3 0x9F}]]" \
+        -c "if {[catch {capture {flash probe $CHIP.spi}} probe_msg]} { puts stderr \$probe_msg; shutdown error }" \
+        -c "set info_msg [capture {flash info 0}]" \
+        -c "puts \"QUADRF_FLASH_JEDEC=\$jedec\"" \
+        -c "puts \"QUADRF_FLASH_WAS_DONE=\$was_done\"" \
+        -c "foreach line [split \$info_msg \"\\n\"] { if {[string match \"flash '*\" \$line] || [string match \"#0 :*\" \$line]} { puts \"QUADRF_FLASH_INFO=\$line\" } }" \
+        -c "if {\$was_done} { catch {lattice refresh $CHIP.pld}; sleep 800; set after_st [string trim [capture {lattice read_status $CHIP.pld}]]; set after_done 0; if {[string match 0x* \$after_st]} { set after_done [expr {([expr {\$after_st}] & 0x100) != 0}] }; puts \"QUADRF_FLASH_AFTER_DONE=\$after_done\" }" \
+        -c "shutdown" 2>&1) || {
+        printf '%s\n' "$probe_out" >&2
+        echo 'quadrf-load: SPI flash probe failed' >&2
+        return 1
+    }
+
+    printf 'FPGA:  LFE5U-%sF (%s)\n' "$FPGA_VARIANT" "$IDCODE"
+    printf '%s\n' "$probe_out" | sed -n 's/^QUADRF_FLASH_JEDEC=/JEDEC: /p'
+    printf '%s\n' "$probe_out" | sed -n 's/^QUADRF_FLASH_INFO=/Flash: /p'
+
+    # Probing SPI flash via ECP5 SPI_MODE clears SRAM; if the FPGA was running
+    # beforehand and flash is blank (so lattice refresh did not bring DONE back),
+    # restore SRAM from the packaged SVF so the board stays operational.
+    was_done=$(printf '%s\n' "$probe_out" | sed -n 's/^QUADRF_FLASH_WAS_DONE=//p' | tail -n 1)
+    after_done=$(printf '%s\n' "$probe_out" | sed -n 's/^QUADRF_FLASH_AFTER_DONE=//p' | tail -n 1)
+    if [ "$was_done" = "1" ] && [ "$after_done" != "1" ] && [ -r "$FPGA_DIR/quadrf-$FPGA_VARIANT.svf" ]; then
+        echo 'quadrf-load: SPI flash is blank; restoring FPGA SRAM after probe' >&2
+        program_sram_svf "$FPGA_DIR/quadrf-$FPGA_VARIANT.svf" || \
+            echo 'quadrf-load: warning: failed to restore SRAM after probe' >&2
+    fi
+}
+
+do_flash_erase() {
+    prepare_flash_board || return 1
+    echo "quadrf-load: erasing external SPI flash on LFE5U-${FPGA_VARIANT}F..." >&2
+    "$OPENOCD" -s "$SEARCH_DIR" \
+        -c "set CHIPNAME $CHIP" \
+        -c "set EXPECTED_IDCODE $IDCODE" \
+        -f "$FLASH_BOARD" \
+        -c "if {[catch {init}]} {shutdown error}" \
+        -c "catch {jtagspi cmd $CHIP.spi 0 0xAB}" \
+        -c "if {[catch {flash probe $CHIP.spi}]} {shutdown error}" \
+        -c "if {[catch {flash erase_sector $CHIP.spi 0 last}]} {shutdown error}" \
+        -c "shutdown"
+    echo "quadrf-load: SPI flash erased on LFE5U-${FPGA_VARIANT}F (run 'quadrf-load' to load SRAM or 'quadrf-load --flash' to reprogram flash)" >&2
+}
+
+do_flash_program() {
+    prepare_flash_image "$FLASH_FILE" || return 1
+    prepare_flash_board || return 1
+
+    if [ "$FLASH_MODE" = svf ]; then
+        svf_progress=
+        [ -t 2 ] && svf_progress='-progress'
+        echo "quadrf-load: playing SPI flash SVF $FLASH_IMAGE via $TAP" >&2
+        "$OPENOCD" -s "$SEARCH_DIR" -f "$BOARD" \
+            -c "if {[catch {init}]} {shutdown error} else {if {[catch {svf -tap $TAP -quiet $svf_progress $FLASH_IMAGE}]} {shutdown error} else {shutdown}}"
+    else
+        echo "quadrf-load: programming and verifying SPI flash on LFE5U-${FPGA_VARIANT}F..." >&2
+        "$OPENOCD" -s "$SEARCH_DIR" \
+            -c "set CHIPNAME $CHIP" \
+            -c "set EXPECTED_IDCODE $IDCODE" \
+            -f "$FLASH_BOARD" \
+            -c "if {[catch {init}]} {shutdown error}" \
+            -c "catch {jtagspi cmd $CHIP.spi 0 0xAB}" \
+            -c "if {[catch {flash probe $CHIP.spi}]} {shutdown error}" \
+            -c "if {[catch {flash write_image erase {$FLASH_IMAGE} 0 bin}]} {shutdown error}" \
+            -c "if {[catch {flash verify_bank $CHIP.spi {$FLASH_IMAGE} 0}]} {shutdown error}" \
+            -c "puts {quadrf-load: flash verified; booting FPGA from SPI flash (lattice refresh)...}" \
+            -c "if {[catch {lattice refresh $CHIP.pld}]} {shutdown error}" \
+            -c 'set ok 0; for {set i 0} {$i < 30} {incr i} { sleep 200; if {[catch {capture {lattice read_status '"$CHIP"'.pld}} st]} { continue }; set st [string trim $st]; if {[string match "0x*" $st]} { set v [expr {$st}]; set done [expr {($v & 0x00000100) != 0}]; set busy [expr {($v & 0x00001000) != 0}]; set fail [expr {($v & 0x00002000) != 0}]; set bse [expr {($v & 0x03800000) != 0}]; if {$fail || $bse} { puts stderr "quadrf-load: FPGA boot from SPI flash failed (status=$st)"; shutdown error }; if {$done && !$busy} { puts "quadrf-load: FPGA booted from SPI flash (status=$st)"; set ok 1; break } } }; if {!$ok} { puts stderr "quadrf-load: timed out waiting for FPGA DONE after flash refresh"; shutdown error }' \
+            -c "shutdown"
+    fi
+}
+
+if { [ "$OPERATION" = detect ] || [ "$OPERATION" = flash_probe ]; } && lsmod | grep -q '^fpga_csi'; then
     RELOAD_CSI=1
 fi
 unload_csi || echo 'quadrf-load: CSI module teardown delayed' >&2
 
 detect_fpga || exit 1
-if [ "$OPERATION" = detect ]; then
-    printf '%s\n' "$FPGA_VARIANT"
-    exit 0
-fi
 
-BITSTREAM="$FPGA_DIR/quadrf-$FPGA_VARIANT.svf"
-[ -r "$BITSTREAM" ] || {
-    echo "quadrf-load: missing FPGA SVF: $BITSTREAM" >&2
-    exit 1
-}
-
-# Do not suppress errors from 'svf' with a trailing unconditional 'exit'.
-# OpenOCD shutdown error ensures a failed programming step fails production.
-SVF_PROGRESS=
-[ -t 2 ] && SVF_PROGRESS='-progress'
-echo "quadrf-load: programming $BITSTREAM via $TAP" >&2
-"$OPENOCD" -s "$SEARCH_DIR" -f "$BOARD" \
-    -c "if {[catch {init}]} {shutdown error} else {if {[catch {svf -tap $TAP -quiet $SVF_PROGRESS $BITSTREAM}]} {shutdown error} else {shutdown}}"
+case "$OPERATION" in
+    detect)
+        printf '%s\n' "$FPGA_VARIANT"
+        exit 0
+        ;;
+    flash_probe)
+        do_flash_probe
+        exit $?
+        ;;
+    flash_erase)
+        do_flash_erase || exit 1
+        clear_bitstream_stamp
+        exit 0
+        ;;
+    flash)
+        do_flash_program || exit 1
+        if [ -z "$FLASH_FILE" ]; then
+            write_bitstream_stamp "$FPGA_DIR/quadrf-$FPGA_VARIANT.svf"
+        else
+            clear_bitstream_stamp
+        fi
+        if [ "$NO_INIT" -eq 1 ]; then
+            exit 0
+        fi
+        ;;
+    load)
+        packaged_svf="$FPGA_DIR/quadrf-$FPGA_VARIANT.svf"
+        if [ "$SKIP_IF_LOADED" -eq 1 ]; then
+            if fpga_is_configured; then
+                if packaged_bitstream_stale "$packaged_svf"; then
+                    echo "quadrf-load: FPGA is configured (status=${FPGA_STATUS:-unknown}) but packaged bitstream changed; reloading SRAM (run 'quadrf-load --flash' to update SPI flash)" >&2
+                    program_sram_svf "$packaged_svf" || exit 1
+                    write_bitstream_stamp "$packaged_svf"
+                else
+                    echo "quadrf-load: FPGA already configured (status=${FPGA_STATUS:-unknown}); skipping SRAM load" >&2
+                fi
+            else
+                echo "quadrf-load: FPGA not configured (status=${FPGA_STATUS:-unknown}); loading SRAM" >&2
+                program_sram_svf "$packaged_svf" || exit 1
+                write_bitstream_stamp "$packaged_svf"
+            fi
+        else
+            program_sram_svf "$packaged_svf" || exit 1
+            write_bitstream_stamp "$packaged_svf"
+        fi
+        ;;
+esac
 
 sleep 1
 # Match legacy loader behavior: module errors are warnings; JTAG init/BIST
 # in the factory script verify that the completed hardware really works.
 modprobe fpga-dsi || echo 'quadrf-load: fpga-dsi not loaded' >&2
 modprobe fpga-csi || echo 'quadrf-load: fpga-csi not reloaded' >&2
-# exec suppresses EXIT traps, so clean the generated cfg explicitly first.
+# exec suppresses EXIT traps, so clean any temporary files explicitly first.
 if [ -n "$TEMP_DIR" ]; then
     rm -rf -- "$TEMP_DIR"
     TEMP_DIR=''
