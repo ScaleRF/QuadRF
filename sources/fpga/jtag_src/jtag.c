@@ -342,8 +342,8 @@ static void parse_txrx_spec(const char *arg, bool is_tx,
 
 static int calibrate_dsi_link(int fd) {
   printf("Calibrating DSI link timing...\n");
-  uint16_t errors[9];
-  uint16_t val1, val2;
+  bool valid[9];
+  uint16_t val1, val2, good1, good2;
 
   // First reset the phase register for consistency
   if (jtag_write_u16(fd, 0x33, 0x04) != 0)
@@ -354,15 +354,22 @@ static int calibrate_dsi_link(int fd) {
 
   /* Sweep from tap 0 to 8 */
   for (int i = 0; i <= 8; i++) {
-    /* Read CRC error count, wait ~50ms, read again */
-    if (jtag_read_u16(fd, 0x35, &val1) != 0)
+    /* Allow the seven MOVE pulses to finish and the receiver to relock.
+     * A stopped receiver can report zero errors at an unusable tap. */
+    usleep(2000);
+    if (jtag_read_u16(fd, 0x35, &val1) != 0 ||
+        jtag_read_u16(fd, 0x39, &good1) != 0)
       return -1;
     usleep(50000);
-    if (jtag_read_u16(fd, 0x35, &val2) != 0)
+    if (jtag_read_u16(fd, 0x39, &good2) != 0 ||
+        jtag_read_u16(fd, 0x35, &val2) != 0)
       return -1;
 
-    errors[i] = val2 - val1; /* Unsigned math handles 16-bit rollover safely */
-    printf("  Tap %d: %u errors\n", i, errors[i]);
+    uint16_t errors = (uint16_t)(val2 - val1);
+    uint16_t good = (uint16_t)(good2 - good1);
+    valid[i] = errors == 0 && good != 0;
+    printf("  Tap %d: %u errors, %u good CRCs (mod 65536)\n", i,
+           (unsigned)errors, (unsigned)good);
 
     /* Increment delay hardware tap if not at the end */
     if (i < 8) {
@@ -378,7 +385,7 @@ static int calibrate_dsi_link(int fd) {
   int best_start = 0, current_start = 0;
 
   for (int i = 0; i <= 8; i++) {
-    if (errors[i] == 0) {
+    if (valid[i]) {
       if (current_len == 0)
         current_start = i;
       current_len++;
@@ -393,9 +400,12 @@ static int calibrate_dsi_link(int fd) {
 
   int best_tap;
   if (max_len == 0) {
-    fprintf(stderr,
-            "Warning: No error-free DSI taps found! Defaulting to tap 4.\n");
-    best_tap = 4;
+    fprintf(stderr, "Warning: No active, error-free DSI tap. "
+                    "Restoring startup delay.\n");
+    if (jtag_write_u16(fd, 0x33, 0x04) != 0)
+      return -1;
+    usleep(100);
+    return jtag_write_u16(fd, 0x33, 0x00);
   } else {
     /* Find the center of the safe window */
     best_tap = best_start + (max_len / 2);
@@ -410,6 +420,7 @@ static int calibrate_dsi_link(int fd) {
       return -1;
     if (jtag_write_u16(fd, 0x33, 0x00) != 0)
       return -1;
+    usleep(100);
   }
 
   return 0;
