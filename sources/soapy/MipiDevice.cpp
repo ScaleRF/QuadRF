@@ -409,7 +409,7 @@ std::vector<SoapySDR::ArgInfo> txSettingInfo() {
               SoapySDR::ArgInfo::BOOL),
       makeArg("interleave", "false", "Interleave", "4-channel interleaved TX",
               SoapySDR::ArgInfo::BOOL),
-      makeArg("follow_rx", "false", "TX follow RX", "Lock TX LO to RX LO",
+      makeArg("follow_rx", "false", "TX beam follow RX", "Tx beamforming follows automatic beamforming from Rx",
               SoapySDR::ArgInfo::BOOL),
       makeArg("antennas", "15", "Antennas", "TX antenna mask (bit0=Tx1)",
               SoapySDR::ArgInfo::INT, {}, {}, SoapySDR::Range(0, 15, 1)),
