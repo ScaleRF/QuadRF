@@ -196,3 +196,89 @@ void MipiDevice::convert_CF32_to_CS8_NEON(const float *input, int8_t *output, si
         output[2*i + 1] = (int8_t)(std::max(-128.0f, std::min(127.0f, input[2*i + 1] * 127.0f))); 
     }
 }
+
+void MipiDevice::interleave_CS8_NEON(const void * const *hwBuffs, int8_t *output, size_t numElems)
+{
+    const int8_t *s0 = hwBuffs ? static_cast<const int8_t*>(hwBuffs[0]) : nullptr;
+    const int8_t *s1 = hwBuffs ? static_cast<const int8_t*>(hwBuffs[1]) : nullptr;
+    const int8_t *s2 = hwBuffs ? static_cast<const int8_t*>(hwBuffs[2]) : nullptr;
+    const int8_t *s3 = hwBuffs ? static_cast<const int8_t*>(hwBuffs[3]) : nullptr;
+
+    size_t i = 0;
+#if defined(__ARM_NEON)
+    const int16_t *s0_16 = reinterpret_cast<const int16_t*>(s0);
+    const int16_t *s1_16 = reinterpret_cast<const int16_t*>(s1);
+    const int16_t *s2_16 = reinterpret_cast<const int16_t*>(s2);
+    const int16_t *s3_16 = reinterpret_cast<const int16_t*>(s3);
+    int16_t *dst16 = reinterpret_cast<int16_t*>(output);
+    const int16x8_t vzero = vdupq_n_s16(0);
+
+    for (; i + 8 <= numElems; i += 8) {
+        int16x8x4_t v;
+        v.val[0] = s0_16 ? vld1q_s16(s0_16) : vzero;
+        v.val[1] = s1_16 ? vld1q_s16(s1_16) : vzero;
+        v.val[2] = s2_16 ? vld1q_s16(s2_16) : vzero;
+        v.val[3] = s3_16 ? vld1q_s16(s3_16) : vzero;
+        vst4q_s16(dst16, v);
+        if (s0_16) s0_16 += 8;
+        if (s1_16) s1_16 += 8;
+        if (s2_16) s2_16 += 8;
+        if (s3_16) s3_16 += 8;
+        dst16 += 32;
+    }
+#endif
+    for (; i < numElems; ++i) {
+        int8_t *d = output + i * 8;
+        d[0] = s0 ? s0[2*i] : 0; d[1] = s0 ? s0[2*i+1] : 0;
+        d[2] = s1 ? s1[2*i] : 0; d[3] = s1 ? s1[2*i+1] : 0;
+        d[4] = s2 ? s2[2*i] : 0; d[5] = s2 ? s2[2*i+1] : 0;
+        d[6] = s3 ? s3[2*i] : 0; d[7] = s3 ? s3[2*i+1] : 0;
+    }
+}
+
+void MipiDevice::interleave_CF32_to_CS8_NEON(const void * const *hwBuffs, int8_t *output, size_t numElems)
+{
+    const float *f0 = hwBuffs ? static_cast<const float*>(hwBuffs[0]) : nullptr;
+    const float *f1 = hwBuffs ? static_cast<const float*>(hwBuffs[1]) : nullptr;
+    const float *f2 = hwBuffs ? static_cast<const float*>(hwBuffs[2]) : nullptr;
+    const float *f3 = hwBuffs ? static_cast<const float*>(hwBuffs[3]) : nullptr;
+
+    size_t i = 0;
+#if defined(__ARM_NEON)
+    const float32x4_t vscale = vdupq_n_f32(127.0f);
+    const int16x8_t vzero = vdupq_n_s16(0);
+    int16_t *dst16 = reinterpret_cast<int16_t*>(output);
+
+    auto load_cvt = [&](const float *fp, size_t idx) -> int16x8_t {
+        if (!fp) return vzero;
+        float32x4_t p0 = vmulq_f32(vld1q_f32(fp + 2*idx),      vscale);
+        float32x4_t p1 = vmulq_f32(vld1q_f32(fp + 2*idx + 4),  vscale);
+        float32x4_t p2 = vmulq_f32(vld1q_f32(fp + 2*idx + 8),  vscale);
+        float32x4_t p3 = vmulq_f32(vld1q_f32(fp + 2*idx + 12), vscale);
+        int16x8_t q0 = vcombine_s16(vqmovn_s32(vcvtq_s32_f32(p0)), vqmovn_s32(vcvtq_s32_f32(p1)));
+        int16x8_t q1 = vcombine_s16(vqmovn_s32(vcvtq_s32_f32(p2)), vqmovn_s32(vcvtq_s32_f32(p3)));
+        int8x16_t b = vcombine_s8(vqmovn_s16(q0), vqmovn_s16(q1));
+        return vreinterpretq_s16_s8(b);
+    };
+
+    for (; i + 8 <= numElems; i += 8) {
+        int16x8x4_t v;
+        v.val[0] = load_cvt(f0, i);
+        v.val[1] = load_cvt(f1, i);
+        v.val[2] = load_cvt(f2, i);
+        v.val[3] = load_cvt(f3, i);
+        vst4q_s16(dst16, v);
+        dst16 += 32;
+    }
+#endif
+    auto cvt1 = [](float x) -> int8_t {
+        return static_cast<int8_t>(std::max(-128.0f, std::min(127.0f, x * 127.0f)));
+    };
+    for (; i < numElems; ++i) {
+        int8_t *d = output + i * 8;
+        d[0] = f0 ? cvt1(f0[2*i]) : 0; d[1] = f0 ? cvt1(f0[2*i+1]) : 0;
+        d[2] = f1 ? cvt1(f1[2*i]) : 0; d[3] = f1 ? cvt1(f1[2*i+1]) : 0;
+        d[4] = f2 ? cvt1(f2[2*i]) : 0; d[5] = f2 ? cvt1(f2[2*i+1]) : 0;
+        d[6] = f3 ? cvt1(f3[2*i]) : 0; d[7] = f3 ? cvt1(f3[2*i+1]) : 0;
+    }
+}

@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <time.h>
 
 #define TX_GAIN_LOCKED_MAX 40
 #define TX_FULL_POWER_PATH "/var/lib/quadrf/tx_full_power"
@@ -383,21 +384,53 @@ int max2851_set_idle(int fd, int bw_mhz)
 // MAX2850 (Tx) 
 // -----------------------------------------------------------------------------
 
+/* A JTAG read only fetches the last SPI sample. The first Main14 write
+ * changes the DOUT mux, so discard that transfer. Each subsequent sample
+ * must come from its own completed SPI transfer (about 1.6 us at 10 MHz).
+ * Return 1 for stable lock, 0 for timeout, -1 for transport/timer errors. */
+static int max2850_poll_lock(int fd, unsigned timeout_ms, uint16_t *last)
+{
+    const uint16_t lock_mux = max2850_base_regs[14] & ~2u;
+    struct timespec start, now;
+    unsigned consecutive = 0;
+    if (max2850_word(fd, 14, lock_mux) != 0) return -1;
+    if (clock_gettime(CLOCK_MONOTONIC, &start) != 0) return -1;
+    for (;;) {
+        if (usleep(250) != 0) return -1;
+        if (max2850_word(fd, 14, lock_mux) != 0) return -1;
+        if (usleep(20) != 0) return -1;
+        if (max2850_readback(fd, last) != 0) return -1;
+        consecutive = (*last == 0xFFFFu) ? consecutive + 1 : 0;
+        if (consecutive == 3) return 1;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+        int64_t ns = ((int64_t)now.tv_sec - start.tv_sec) * 1000000000LL
+                     + now.tv_nsec - start.tv_nsec;
+        if (ns >= (int64_t)timeout_ms * 1000000LL) return 0;
+    }
+}
+
+/* Keep a gap between initialization writes even on fast JTAG transports. */
+static int max2850_init_word(int fd, uint16_t reg, uint16_t value)
+{
+    if (max2850_word(fd, reg, value) != 0) return -1;
+    return usleep(10);
+}
+
 int max2850_init(int fd)
 {
-    uint16_t readback = 0;
+    /* Standby (001) keeps the synthesizer running without enabling RF.
+     * Mute the FPGA before touching the chip, including standalone re-init. */
+    const uint16_t standby = main0_force_mode_bw(max2850_base_regs[0], 1u << 2, 40);
+    if (jtag_write_u16(fd, 0x23, 1) != 0) return -1;
+    if (jtag_write_u16(fd, 0x02, 0) != 0) return -1;
     for (int k = 0; k < 32; k++) {
-        if (k == 12) continue; // skipped in reg-map
-        if (max2850_word(fd, (uint16_t)k, (uint16_t)max2850_base_regs[k]) != 0) return -1;
-        if (max2850_readback(fd, &readback) != 0) return -1;
+        /* Defer the frequency and Main17 acquisition trigger until the
+         * reference, Main19 VAS configuration and local trims are ready. */
+        if (k == 12 || (k >= 15 && k <= 17)) continue;
+        uint16_t value = k == 0 ? standby : k == 10 ? 0 : max2850_base_regs[k];
+        if (max2850_init_word(fd, (uint16_t)k, value) != 0) return -1;
     }
-
-    if (readback != 0xFFFFu) {
-        fprintf(stderr, "(!!! Tx Failed Lock !!!) readback=0x%04X\n", readback);
-    }
-
-    // Write local registers: set local register programming bit via reg0.
-    if (max2850_word(fd, 0, (uint16_t)(max2850_base_regs[0] | 0x01)) != 0) return -1;
+    if (max2850_init_word(fd, 0, standby | 1u) != 0) return -1;
 
     int16_t max2850_local_reg[32] = {
         /* 0: */ 0x000, 
@@ -436,18 +469,21 @@ int max2850_init(int fd)
 
     for (int k = 0; k < 32; k++) {
         if (k == 0 || k == 29 || k == 30) continue; // skipped in reg-map
-        if (max2850_word(fd, (uint16_t)k, (uint16_t)max2850_local_reg[k]) != 0) return -1;
-        if (max2850_readback(fd, &readback) != 0) return -1;
+        if (max2850_init_word(fd, (uint16_t)k, (uint16_t)max2850_local_reg[k]) != 0) return -1;
     }
 
-    if (readback != 0xFFFFu) {
-        fprintf(stderr, "(!!! Tx Failed Lock (local) !!!) readback=0x%04X\n", readback);
+    if (max2850_init_word(fd, 0, standby) != 0) return -1;
+    for (int k = 15; k <= 17; ++k) {
+        if (max2850_init_word(fd, (uint16_t)k, max2850_base_regs[k]) != 0) return -1;
     }
 
-    // End with main register programming (clear local bit).
-    if (max2850_word(fd, 0, (uint16_t)(max2850_base_regs[0] | 0x00)) != 0) return -1;
-
-    if (max2850_set_idle(fd, 40) != 0) return -1;
+    uint16_t last = 0;
+    int locked = max2850_poll_lock(fd, 100, &last);
+    if (locked < 0) return -1;
+    /* Preserve the loader's warning-only policy so RX can still initialize. */
+    if (!locked)
+        fprintf(stderr, "(!!! Tx Failed Lock !!!) no stable lock in 100 ms "
+                        "(standby, 5600 MHz), last readback=0x%04X\n", last);
 
     return 0;
 }
@@ -544,7 +580,7 @@ int max2850_set_idle(int fd, int bw_mhz)
 {
     if (bw_mhz != 20 && bw_mhz != 40) { errno = EINVAL; return -1; }
 
-    /* MODE=000 (standby), BW forced; preserve E_TX bits from template */
+    /* Explicit --tx off retains the existing CLKOUT-only mode (PLL off). */
     const uint16_t reg0 = main0_force_mode_bw((uint16_t)max2850_base_regs[0], (0u << 2), bw_mhz);
     if (max2850_word(fd, 0, reg0) != 0) return -1;
 
@@ -683,15 +719,33 @@ int max285x_write_tone_freq_mhz(int fd, double mhz)
     return jtag_write_u16(fd, 0x2F, (uint16_t)(int16_t)round(n_f));
 }
 
+// TX runs at DSI HS clock / 4 regardless of the RX CIC divider.
+// RX and TX still share the physical increment register.
+int tx_read_tone_mhz(int fd, double *mhz)
+{
+    uint16_t n;
+    if (jtag_read_u16(fd, 0x2F, &n) != 0) return -1;
+    *mhz = (int16_t)n * (87.5 / 65536.0);
+    return 0;
+}
+
+int tx_write_tone_mhz(int fd, double mhz)
+{
+    double n = round(mhz * (65536.0 / 87.5));
+    if (!isfinite(n) || n < -32768 || n > 32767) {
+        errno = ERANGE;
+        return -1;
+    }
+    return jtag_write_u16(fd, 0x2F, (uint16_t)(int16_t)n);
+}
+
 int max2850_status(int fd)
 {
     uint16_t orig_reg14 = max2850_base_regs[14]; // Contains DOUT_SEL = 0
     
-    // 1. Check PLL Lock first (ensure DOUT is set to lock detect)
     uint16_t pll_lock_val = 0;
-    if (max2850_word(fd, 14, orig_reg14) != 0) return -1;
-    max2850_readback(fd, &pll_lock_val);
-    bool pll_locked = (pll_lock_val == 0xFFFFu);
+    int pll_locked = max2850_poll_lock(fd, 10, &pll_lock_val);
+    if (pll_locked < 0) return -1;
 
     // 2. Set D1 (bit 1) of Main14 to route SPI readback to DOUT
     if (max2850_word(fd, 14, orig_reg14 | (1 << 1)) != 0) return -1;
@@ -701,8 +755,13 @@ int max2850_status(int fd)
         if (i == 12) continue; // skipped in reg-map
         
         uint16_t cmd = 0x8000 | ((uint16_t)(i & 0x1F) << 10);
-        jtag_write_u16(fd, MAX2850_REG_ADDR, cmd);
-        jtag_read_u16(fd, MAX2850_REG_ADDR, &regs[i]);
+        if (jtag_write_u16(fd, MAX2850_REG_ADDR, cmd) != 0 ||
+            jtag_read_u16(fd, MAX2850_REG_ADDR, &regs[i]) != 0) {
+            int saved = errno;
+            (void)max2850_word(fd, 14, orig_reg14);
+            errno = saved;
+            return -1;
+        }
     }
 
     // 3. Restore Main14 back to default
@@ -734,7 +793,9 @@ int max2850_status(int fd)
     uint16_t tx_gain = (r9 >> 4) & 0x3F;
 
     printf("Tx:\n");
-    printf("- PLL Lock: %s\n", pll_locked ? "LOCKED" : "UNLOCKED");
+    printf("- PLL Lock: %s\n", pll_locked ? "LOCKED" :
+           (!spi_rb_dead && mode == 0 && (r15 || r16 || r17)) ?
+           "OFF (CLKOUT mode)" : "UNLOCKED");
     printf("- Tx is %s\n", tx_on ? "ON" : "OFF");
     if (spi_rb_dead) {
         printf("- LO Frequency: (SPI readback failed)\n");
@@ -766,7 +827,7 @@ int max2850_status(int fd)
     jtag_read_u16(fd, 0x26, &reg_26);
     jtag_read_u16(fd, 0x2C, &reg_2c);
     jtag_read_u16(fd, 0x2D, &reg_2d);
-    max285x_read_tone_freq_mhz(fd, &tone_freq);
+    tx_read_tone_mhz(fd, &tone_freq);
     double p1 = ((reg_2c >> 8) & 0xFF) * 360.0 / 256.0;
     double p2 = (reg_2c & 0xFF) * 360.0 / 256.0;
     double p3 = ((reg_2d >> 8) & 0xFF) * 360.0 / 256.0;

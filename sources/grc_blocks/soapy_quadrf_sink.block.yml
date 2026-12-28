@@ -12,6 +12,14 @@ parameters:
       type: [fc32, sc8]
     hide: part
 
+  - id: nchan
+    label: Num Channels
+    dtype: int
+    default: 1
+    options: [1, 2, 3, 4]
+    option_labels: ['1', '2', '3', '4']
+    hide: part
+
   - id: dev_args
     label: Device arguments
     dtype: string
@@ -124,11 +132,14 @@ parameters:
 inputs:
   - domain: stream
     dtype: ${ type.type }
-    multiplicity: 1
+    multiplicity: ${ nchan }
 
   - domain: message
     id: cmd
     optional: true
+
+asserts:
+  - ${ nchan in (1, 2, 3, 4) }
 
 templates:
   imports: from gnuradio import soapy
@@ -136,15 +147,15 @@ templates:
       None
       dev = 'driver=mipi'
       stream_args = ''
-      tune_args = ['']
-      settings = ['']
+      tune_args = [''] * ${nchan}
+      settings = [''] * ${nchan}
 
       def _set_${id}_antennas(a1, a2, a3, a4):
           mask = (1 if a1 else 0) | (2 if a2 else 0) | (4 if a3 else 0) | (8 if a4 else 0)
           self.${id}.write_setting(0, 'antennas', str(mask))
       self.set_${id}_antennas = _set_${id}_antennas
 
-      self.${id} = soapy.sink(dev, "${type}", 1, ${dev_args},
+      self.${id} = soapy.sink(dev, "${type}", ${nchan}, ${dev_args},
                               stream_args, tune_args, settings)
       self.${id}.set_sample_rate(0, ${samp_rate})
       self.${id}.set_bandwidth(0, ${bandwidth})
@@ -179,13 +190,11 @@ documentation: |-
     -----------------------
     TX block for the QuadRF.
 
-    Streaming & Sampling:
+    Channels & Streaming:
+      - Channels: Supports 1, 2, 3, or 4 synchronized TX channels.
       - Formats:
         * fc32 (Complex Float32)
         * sc8 (Complex Signed 8-bit)
-      - Sample Rates:
-        * Native Line Rate: ~86.08 Msps
-        * Arbitrary Rates: Integrated NEON SIMD Farrow resampler supports 1.0 to 80.0 Msps.
 
     RF & Gain Control:
       - Frequency: 4.9 to 6 GHz (range extends with reduced performance).

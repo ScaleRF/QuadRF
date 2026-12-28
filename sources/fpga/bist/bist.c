@@ -70,11 +70,47 @@ enum { CHANNELS = 4, BYTES_PER_IQ4 = 8 };
 #define DEFAULT_TX_GAIN_WORD 20u
 
 // Exact line-rate sample rates used by the working QuadRF design.
-#define EXACT_TX_RATE \
+// Dynamically auto-detects 4-lane v4 (~169.228 MS/s @ htotal=1056) vs 2-lane
+// stock (~86.081 MS/s @ htotal=1038) from /sys/class/misc/dsi_stream0/*.
+#define EXACT_TX_RATE_2LANE \
     (0.5 * 175000000.0 * (3317760.0 / 3372462.0))
+#define EXACT_TX_RATE_4LANE \
+    (0.5 * 350000000.0 * ((1024.0 * 1080.0) / (1056.0 * 1083.0)))
 #define EXACT_RX_RATE \
     (((65536.0 / 76714.0) * 175000000.0) / 4.0)
 #define TX_PAYLOAD_BYTES 3317760u
+
+static double g_tx_rate_hz = EXACT_TX_RATE_2LANE;
+
+static double detect_tx_rate_hz(void)
+{
+    unsigned long htot = 1038, vtot = 1083, pclk_khz = 0;
+    FILE *fp = fopen("/sys/class/misc/dsi_stream0/htotal", "r");
+    if (fp) {
+        if (fscanf(fp, "%lu", &htot) != 1 || htot < 1024 || htot > 4096) htot = 1038;
+        fclose(fp);
+    }
+    fp = fopen("/sys/class/misc/dsi_stream0/vtotal", "r");
+    if (fp) {
+        if (fscanf(fp, "%lu", &vtot) != 1 || vtot < 1080 || vtot > 4096) vtot = 1083;
+        fclose(fp);
+    }
+    double payload_frac = (1024.0 * 1080.0) / ((double)htot * (double)vtot);
+    fp = fopen("/sys/class/misc/dsi_stream0/pixel_clock_khz", "r");
+    if (fp) {
+        if (fscanf(fp, "%lu", &pclk_khz) == 1 && pclk_khz >= 10000 && pclk_khz <= 500000) {
+            fclose(fp);
+            double dsi_byte_rate = (pclk_khz == 116666 || pclk_khz == 116667)
+                                       ? 350000000.0
+                                       : (pclk_khz == 58333)
+                                             ? 175000000.0
+                                             : (3.0 * (double)pclk_khz * 1000.0);
+            return 0.5 * dsi_byte_rate * payload_frac;
+        }
+        fclose(fp);
+    }
+    return EXACT_TX_RATE_2LANE;
+}
 
 // Samples are IQ4 frames: one complex CS8 sample from every RX channel.
 #define SETTLE_SAMPLES              8192u
@@ -909,14 +945,14 @@ static int set_tx_tone(int fd, const int8_t *ring, uint32_t ring_size,
                        double signed_frequency_hz)
 {
     double frequency_hz = fabs(signed_frequency_hz);
-    if (!(frequency_hz > 0.0) || frequency_hz >= EXACT_TX_RATE / 2.0 ||
+    if (!(frequency_hz > 0.0) || frequency_hz >= g_tx_rate_hz / 2.0 ||
         !isfinite(frequency_hz)) {
         errno = EINVAL;
         return -1;
     }
 
     int polarity = signed_frequency_hz > 0.0 ? 1 : -1;
-    uint64_t tx_step = dds_step(frequency_hz, EXACT_TX_RATE);
+    uint64_t tx_step = dds_step(frequency_hz, g_tx_rate_hz);
     unsigned generation = atomic_load_explicit(
         &g_requested_generation, memory_order_relaxed) + 1u;
 
@@ -1505,8 +1541,9 @@ int main(int argc, char **argv)
     uint64_t rx_phase = 0;
     uint64_t rx_step = dds_step(g_config.tone_freq_hz, EXACT_RX_RATE);
 
+    g_tx_rate_hz = detect_tx_rate_hz();
     atomic_store(&g_requested_step,
-                 dds_step(g_config.tone_freq_hz, EXACT_TX_RATE));
+                 dds_step(g_config.tone_freq_hz, g_tx_rate_hz));
     atomic_store(&g_requested_polarity, 1);
     atomic_store(&g_requested_generation, 1u);
 

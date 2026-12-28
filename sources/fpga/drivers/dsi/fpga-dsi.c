@@ -65,8 +65,7 @@
 #endif
 
 #define DRV_NAME "dsi-stream-panel"
-/* One framebuffer scanning out, two queued. Each frame is ~19 ms at 52 fps. */
-#define DSI_STREAM_NUM_BUFS  3
+#define DSI_STREAM_NUM_BUFS  4
 
 #ifndef DSI_IOC_MAGIC
 #define DSI_IOC_MAGIC   'D'
@@ -94,12 +93,16 @@ static ssize_t queued_show(struct device *d, struct device_attribute *a, char *b
 static ssize_t ring_show(struct device *d, struct device_attribute *a, char *buf);
 static ssize_t dsi_clock_hz_show(struct device *d, struct device_attribute *a, char *buf);
 static ssize_t pixel_clock_khz_show(struct device *d, struct device_attribute *a, char *buf);
+static ssize_t htotal_show(struct device *d, struct device_attribute *a, char *buf);
+static ssize_t vtotal_show(struct device *d, struct device_attribute *a, char *buf);
 static DEVICE_ATTR_RO(frames_in);
 static DEVICE_ATTR_RO(frames_flipped);
 static DEVICE_ATTR_RO(queued);
 static DEVICE_ATTR_RO(ring);
 static DEVICE_ATTR_RO(dsi_clock_hz);
 static DEVICE_ATTR_RO(pixel_clock_khz);
+static DEVICE_ATTR_RO(htotal);
+static DEVICE_ATTR_RO(vtotal);
 
 struct dsi_stream_dev {
 	struct kref refcount;
@@ -188,9 +191,32 @@ static inline u32 dsi_stream_bpp_bits(const struct dsi_stream_dev *s)
 	return s->fb_bpp * 8;
 }
 
+static inline u32 dsi_stream_hfp(const struct dsi_stream_dev *s)
+{
+	/*
+	 * 4-lane RGB888 on RP1 (24 / (8*4) = 3/4 byteclocks/pixel) REQUIRES
+	 * htotal (and hfp/hsync/hbp) to be exact multiples of 4 so
+	 * VID_HLINE_TIME = (24 * htotal) / 32 has ZERO integer truncation!
+	 * Otherwise a 0.5-byteclock/line truncation underflows DW-MIPI-DSI
+	 * at ~Line 176 (~2B/line wire shift). 1024+12+8+12 = 1056 -> exact
+	 * VID_HSA=6, VID_HBP=9, VID_HLINE=792 byteclocks (2-lane keeps 8/2/4).
+	 */
+	return (s->lanes >= 4) ? 12 : 8;
+}
+
+static inline u32 dsi_stream_hsync(const struct dsi_stream_dev *s)
+{
+	return (s->lanes >= 4) ? 8 : 2;
+}
+
+static inline u32 dsi_stream_hbp(const struct dsi_stream_dev *s)
+{
+	return (s->lanes >= 4) ? 12 : 4;
+}
+
 static inline u32 dsi_stream_htotal(const struct dsi_stream_dev *s)
 {
-	return s->width + 8 + 2 + 4;
+	return s->width + dsi_stream_hfp(s) + dsi_stream_hsync(s) + dsi_stream_hbp(s);
 }
 
 static inline u32 dsi_stream_vtotal(const struct dsi_stream_dev *s)
@@ -209,6 +235,9 @@ static u32 dsi_stream_calc_mode_clock_khz(const struct dsi_stream_dev *s)
 		/* DSI video payload: pixel_clock * bpp = dphy_clock * 2 * lanes. */
 		pclk_hz = div_u64(pclk_hz + dsi_stream_bpp_bits(s) / 2,
 					  dsi_stream_bpp_bits(s));
+		/* Floor to kHz for 4-lane (116666 kHz -> 699.996 Mbps -> exact 87.5 MHz byteclk). */
+		if (s->lanes >= 4)
+			return div_u64(pclk_hz, 1000ULL);
 		return DIV_ROUND_CLOSEST_ULL(pclk_hz, 1000ULL);
 	}
 
@@ -634,8 +663,8 @@ static int dsi_stream_panel_get_modes(struct drm_panel *panel, struct drm_connec
 		return 0;
 
 	m->hdisplay    = s->width;
-	m->hsync_start = m->hdisplay + 8;
-	m->hsync_end   = m->hsync_start + 2;
+	m->hsync_start = m->hdisplay + dsi_stream_hfp(s);
+	m->hsync_end   = m->hsync_start + dsi_stream_hsync(s);
 	m->htotal      = dsi_stream_htotal(s);
 	m->vdisplay    = s->height;
 	m->vsync_start = m->vdisplay + 1;
@@ -778,6 +807,7 @@ static int dsi_stream_probe(struct mipi_dsi_device *dsi)
 		goto err_put;
 	}
 
+	/* Match the original panel flags while keeping four-lane line timing. */
 	dsi->mode_flags = MIPI_DSI_MODE_VIDEO |
 	                  MIPI_DSI_MODE_VIDEO_BURST |
 	                  MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
@@ -819,12 +849,15 @@ static int dsi_stream_probe(struct mipi_dsi_device *dsi)
 	device_create_file(s->miscdev.this_device, &dev_attr_ring);
 	device_create_file(s->miscdev.this_device, &dev_attr_dsi_clock_hz);
 	device_create_file(s->miscdev.this_device, &dev_attr_pixel_clock_khz);
+	device_create_file(s->miscdev.this_device, &dev_attr_htotal);
+	device_create_file(s->miscdev.this_device, &dev_attr_vtotal);
 
 	if (s->want_start)
 		schedule_work(&s->start_work);
 
-	dev_info(dev, "dsi-stream ready (raw bytes): %u B/line, %u lines, %u fps, %u lanes, pixel clock %u kHz, DSI clock %llu Hz, start_on_load=%d, zero_idle=%d\n",
-	         s->bytes_per_line, s->height, s->fps, s->lanes,
+	dev_info(dev, "dsi-stream ready (raw bytes): %u B/line, %u lines, htotal %u, vtotal %u, %u fps, %u lanes, pixel clock %u kHz, DSI clock %llu Hz, start_on_load=%d, zero_idle=%d\n",
+	         s->bytes_per_line, s->height, dsi_stream_htotal(s), dsi_stream_vtotal(s),
+	         s->fps, s->lanes,
 	         s->mode_clock_khz, s->dsi_clock_hz,
 	         s->start_on_load, s->zero_idle_on_start);
 	return 0;
@@ -840,6 +873,8 @@ static void dsi_stream_remove(struct mipi_dsi_device *dsi)
 	if (!s) return;
 	cancel_work_sync(&s->start_work);
 	if (s->misc_registered) {
+		device_remove_file(s->miscdev.this_device, &dev_attr_vtotal);
+		device_remove_file(s->miscdev.this_device, &dev_attr_htotal);
 		device_remove_file(s->miscdev.this_device, &dev_attr_pixel_clock_khz);
 		device_remove_file(s->miscdev.this_device, &dev_attr_dsi_clock_hz);
 		device_remove_file(s->miscdev.this_device, &dev_attr_ring);
@@ -911,6 +946,16 @@ static ssize_t pixel_clock_khz_show(struct device *d, struct device_attribute *a
 	dsi_stream_update_clock_info(s);
 	return sysfs_emit(buf, "%u\n", s->mode_clock_khz);
 }
+static ssize_t htotal_show(struct device *d, struct device_attribute *a, char *buf)
+{
+	struct dsi_stream_dev *s = dev_get_drvdata(d);
+	return sysfs_emit(buf, "%u\n", dsi_stream_htotal(s));
+}
+static ssize_t vtotal_show(struct device *d, struct device_attribute *a, char *buf)
+{
+	struct dsi_stream_dev *s = dev_get_drvdata(d);
+	return sysfs_emit(buf, "%u\n", dsi_stream_vtotal(s));
+}
 
 static const struct of_device_id dsi_stream_of_match[] = {
 	{ .compatible = "acme,dsi-stream-panel" },
@@ -929,6 +974,6 @@ static struct mipi_dsi_driver dsi_stream_driver = {
 
 module_mipi_dsi_driver(dsi_stream_driver);
 
-MODULE_DESCRIPTION("DSI byte-stream panel (/dev/dsi_stream0): staging-mmap, RGB888, zero-idle autostart");
+MODULE_DESCRIPTION("QuadRF: DSI to IQ Samples");
 MODULE_LICENSE("GPL");
-MODULE_AUTHOR("ScaleRF / QuadRF");
+MODULE_AUTHOR("martin@ScaleRF.com");

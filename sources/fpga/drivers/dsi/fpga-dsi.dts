@@ -4,7 +4,7 @@
 / {
     compatible = "brcm,bcm2712";
 
-    /* RP1 DSI0 controller (Pi 5). Change to dsi@128000 for DSI1. */
+    /* RP1 DSI0 controller (Pi 5). Clock IDs below are specific to MIPI0. */
     fragment@0 {
         target-path = "/axi/pcie@1000120000/rp1/dsi@110000";
         __overlay__ {
@@ -13,36 +13,47 @@
             #address-cells = <1>;
             #size-cells    = <0>;
 
+            /* Integer clocking for four-lane RGB888 IQ Streaming.
+             * Clock IDs from rpi-6.18.y include/dt-bindings/clock/rp1.h.
+             * Supply PLL_VIDEO for the DSI driver's "pllsys" lookup.
+             * Requires exclusive use of the video PLL. */
+            clock-names = "cfgclk", "dpiclk", "byteclk", "refclk", "pllsys";
+            clocks = <&rp1_clocks 22>, <&rp1_clocks 41>,
+                     <&rp1_clocks 45>, <&clk_xosc>, <&rp1_clocks 5>;
+            /* CFG, VIDEO_CORE, VIDEO. The DRM driver sets DPI to /3. */
+            assigned-clocks = <&rp1_clocks 22>, <&rp1_clocks 2>,
+                              <&rp1_clocks 5>;
+            assigned-clock-rates = <25000000 1400000000 350000000>;
+
             port {
                 dsi_out: endpoint {
-                    data-lanes = <0 1>;
+                    data-lanes = <0 1 2 3>;
                     remote-endpoint = <&fpga_dsi_in>;
                 };
             };
 
-            /* Zero-DCS sink as a CHILD of the DSI host (VC0) */
+            /* Zero-DCS sink as a child of the DSI host (VC0) */
             panel@0 {
                 compatible = "acme,dsi-stream-panel";
                 status = "okay";
                 reg = <0>;                            /* DSI VC = 0 */
 
                 /* Driver hints (read by fpga-dsi.c) */
-                acme,bytes-per-line = <3072>;         /* payload bytes per line */ // make div 3
+                acme,bytes-per-line = <3072>;         /* payload bytes per line (div 3) */
                 acme,height         = <1080>;         /* lines per frame        */
-                acme,fps            = <52>;           /* fallback refresh rate if no target clock */
-                acme,lanes          = <2>;            /* DSI data lanes         */
+                acme,fps            = <104>;          /* fallback refresh rate if no target clock */
+                acme,lanes          = <4>;            /* DSI data lanes (4-lane 2.8 Gbps) */
                 acme,dsi-clock-hz   = <350000000>;    /* D-PHY clock lane frequency target */
                 acme,continuous-clock;                /* keep HS clock running  */
                 acme,start-on-load;                   /* bind DRM client as soon as panel appears */
                 acme,zero-idle-on-start;              /* initial/default payload is all zero bytes */
-                acme,format         = "rgb888";     /* wire format            */
+                acme,format         = "rgb888";       /* wire format            */
 
-                acme,stream-mode = "raw";	/* acme,stream-mode = "iq-f32"; for float32 IQ mode */
-                
+                acme,stream-mode = "raw";
 
                 port {
                     fpga_dsi_in: endpoint {
-                        data-lanes = <0 1>;
+                        data-lanes = <0 1 2 3>;
                         remote-endpoint = <&dsi_out>;
                     };
                 };
